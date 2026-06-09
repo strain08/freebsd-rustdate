@@ -17,6 +17,9 @@ pub(crate) struct ModifiedPresentRet
 	/// Files to remove from all 3 Metadata sets
 	files: HashSet<PathBuf>,
 
+	/// Symlinks to remove from all 3 Metadata sets
+	symlinks: HashSet<PathBuf>,
+
 	/// Hardlinks to remove from all 3 Metadata sets
 	hlinks: HashSet<PathBuf>,
 
@@ -37,9 +40,12 @@ pub(crate) struct ModifiedPresentRet
 /// later steps don't bother looking at it.
 ///
 /// This apples straightforwardly to files; we just compare the hashes.
-/// For hardlinks, we compare the targets, and just hope that everybody
-/// agrees on which is the "file" and which is the "hardlink".  Symlinks
-/// and dirs we don't do anything with.
+/// For symlinks, we compare the targets, which is what f-u.sh does too
+/// (its comparison `value` field is the link target for a symlink).  For
+/// hardlinks, we compare the targets, and just hope that everybody agrees
+/// on which is the "file" and which is the "hardlink".  Dirs we don't do
+/// anything with (f-u.sh nominally checks them, but their `value` is
+/// empty, so a dir can never look "modified" anyway).
 ///
 /// Then there's the "not-present" part of this check.  That looks at the
 /// MetaDash lines in cur (files we looked for but didn't find).  If we
@@ -59,9 +65,10 @@ pub(crate) fn modified_present(old: &Metadata, new: &Metadata,
 		cv_old: Option<&Metadata>)
 		-> ModifiedPresentRet
 {
-	let mut files  = HashSet::new();
-	let mut hlinks = HashSet::new();
-	let mut dashes = HashSet::new();
+	let mut files    = HashSet::new();
+	let mut symlinks = HashSet::new();
+	let mut hlinks   = HashSet::new();
+	let mut dashes   = HashSet::new();
 
 	// Handler for ignoring
 	let doignore = |p: &Path| -> bool {
@@ -100,6 +107,32 @@ pub(crate) fn modified_present(old: &Metadata, new: &Metadata,
 
 		// Otherwise we clear 'em all out
 		files.insert(p.to_path_buf());
+	});
+
+	// symlinks we compare the targets.  This mirrors the files handling
+	// above, just keyed on the link target instead of a hash, and keeps
+	// us honoring UpdateIfUnmodified for a locally-retargeted symlink the
+	// way f-u.sh does (its `value` field is the target for a symlink).
+	uim_cur.symlinks.iter().for_each(|(p, l)| {
+		// Ignored?
+		if doignore(p) { return; }
+
+		let ct = Some(&l.target);
+		let ot = old.symlinks.get(p).map(|tl| &tl.target);
+		let nt = new.symlinks.get(p).map(|tl| &tl.target);
+
+		// If everything matches, there's nothing to do.
+		if ct == ot || ct == nt { return; }
+
+		// On upgrade we may have a cv_old too
+		if let Some(cvo) = cv_old
+		{
+			let ot = cvo.symlinks.get(p).map(|tl| &tl.target);
+			if ct == ot { return; }
+		}
+
+		// Otherwise we clear 'em all out
+		symlinks.insert(p.to_path_buf());
 	});
 
 	// hardlinks...  because of the way f-u.sh works, it tracks the
@@ -161,7 +194,7 @@ pub(crate) fn modified_present(old: &Metadata, new: &Metadata,
 	});
 
 
-	ModifiedPresentRet {files, hlinks, dashes}
+	ModifiedPresentRet {files, symlinks, hlinks, dashes}
 }
 
 
@@ -181,6 +214,14 @@ pub(crate) fn apply_modified_present(mpret: ModifiedPresentRet,
 		old.files.remove(&p);
 		new.files.remove(&p);
 		cur.files.remove(&p);
+		ret.insert(p);
+	});
+
+	// symlinks: remove from all
+	mpret.symlinks.into_iter().for_each(|p| {
+		old.symlinks.remove(&p);
+		new.symlinks.remove(&p);
+		cur.symlinks.remove(&p);
 		ret.insert(p);
 	});
 
@@ -207,4 +248,100 @@ pub(crate) fn apply_modified_present(mpret: ModifiedPresentRet,
 	});
 
 	ret
+}
+
+
+#[cfg(test)]
+mod tests
+{
+	use super::*;
+	use crate::metadata::MetaSymLink;
+
+	fn slink(path: &str, target: &str) -> MetaSymLink
+	{
+		MetaSymLink {
+			path: path.into(),
+			target: target.into(),
+			..Default::default()
+		}
+	}
+
+	fn with_symlink(sl: MetaSymLink) -> Metadata
+	{
+		let mut m = Metadata::default();
+		m.symlinks.insert(sl.path.clone(), sl);
+		m
+	}
+
+	// A symlink under UpdateIfUnmodified whose target the user changed
+	// locally (matching neither old nor new) should be treated as
+	// modified and pulled out of all three sets, just like a modified
+	// file would be.  f-u.sh does this via its generic value-field
+	// comparison; we used to skip symlinks entirely and would thus
+	// clobber a locally-retargeted link.
+	#[test]
+	fn uim_modified_symlink_is_ignored()
+	{
+		let uium = vec![Regex::new("^/etc/").unwrap()];
+
+		let mut old = with_symlink(slink("/etc/foo", "/old/target"));
+		let mut new = with_symlink(slink("/etc/foo", "/new/target"));
+		let mut cur = with_symlink(slink("/etc/foo", "/user/target"));
+
+		let mpret = modified_present(&old, &new, &cur, &uium, None, None);
+		let modified = apply_modified_present(mpret,
+				&mut old, &mut new, &mut cur);
+
+		let p = PathBuf::from("/etc/foo");
+		assert!(modified.contains(&p),
+				"locally-changed symlink should be reported as modified");
+		assert!(!new.symlinks.contains_key(&p),
+				"modified symlink must be removed from new (not overwritten)");
+		assert!(!old.symlinks.contains_key(&p));
+		assert!(!cur.symlinks.contains_key(&p));
+	}
+
+	// A symlink whose current target still matches the old upstream
+	// target is unmodified, so it should be left in place to be updated
+	// to the new target normally.
+	#[test]
+	fn uim_unmodified_symlink_is_kept()
+	{
+		let uium = vec![Regex::new("^/etc/").unwrap()];
+
+		let mut old = with_symlink(slink("/etc/foo", "/old/target"));
+		let mut new = with_symlink(slink("/etc/foo", "/new/target"));
+		let mut cur = with_symlink(slink("/etc/foo", "/old/target"));
+
+		let mpret = modified_present(&old, &new, &cur, &uium, None, None);
+		let modified = apply_modified_present(mpret,
+				&mut old, &mut new, &mut cur);
+
+		let p = PathBuf::from("/etc/foo");
+		assert!(modified.is_empty(),
+				"unmodified symlink should not be flagged");
+		assert!(new.symlinks.contains_key(&p),
+				"unmodified symlink should stay in new for normal update");
+	}
+
+	// A symlink matching the cv_old (veryold) target is also unmodified;
+	// this mirrors the file handling on the upgrade path.
+	#[test]
+	fn uim_symlink_matching_veryold_is_kept()
+	{
+		let uium = vec![Regex::new("^/etc/").unwrap()];
+
+		let mut old = with_symlink(slink("/etc/foo", "/old/target"));
+		let mut new = with_symlink(slink("/etc/foo", "/new/target"));
+		let mut cur = with_symlink(slink("/etc/foo", "/veryold/target"));
+		let cv_old  = with_symlink(slink("/etc/foo", "/veryold/target"));
+
+		let mpret = modified_present(&old, &new, &cur, &uium,
+				None, Some(&cv_old));
+		let modified = apply_modified_present(mpret,
+				&mut old, &mut new, &mut cur);
+
+		assert!(modified.is_empty(),
+				"symlink matching veryold target should not be flagged");
+	}
 }
