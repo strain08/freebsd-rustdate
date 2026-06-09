@@ -97,13 +97,38 @@ fn run_freebsd_version(bdir: &Path) -> Result<Vec<u8>, anyhow::Error>
 {
 	use crate::util::path_join;
 	let vcmd = path_join(bdir, "/bin/freebsd-version");
-	let vout = std::process::Command::new(vcmd)
+	let vout = std::process::Command::new(&vcmd)
 			.env("ROOT", bdir)
-			.arg("-ku").output().map_err(|e| {
-				anyhow::anyhow!("Running freebsd-version: {e}")
-			})?;
+			.arg("-ku").output();
 
-	Ok(vout.stdout)
+	match vout {
+		Ok(o) if o.status.success() => Ok(o.stdout),
+		_ => {
+			// Try separately.  This is common in jails where -k will fail.
+			let vout_u = std::process::Command::new(&vcmd)
+					.env("ROOT", bdir)
+					.arg("-u").output().map_err(|e| {
+						anyhow::anyhow!("Running freebsd-version -u: {e}")
+					})?;
+			if !vout_u.status.success() {
+				anyhow::bail!("freebsd-version -u failed: {}",
+						String::from_utf8_lossy(&vout_u.stderr));
+			}
+
+			let vout_k = std::process::Command::new(&vcmd)
+					.env("ROOT", bdir)
+					.arg("-k").output();
+
+			let mut ret = Vec::new();
+			match vout_k {
+				Ok(o) if o.status.success() => ret.extend_from_slice(&o.stdout),
+				_ => ret.extend_from_slice(&vout_u.stdout),
+			}
+			ret.push(b'\n');
+			ret.extend_from_slice(&vout_u.stdout);
+			Ok(ret)
+		}
+	}
 }
 
 fn parse_freebsd_version(vout: &[u8]) -> Result<Version, anyhow::Error>

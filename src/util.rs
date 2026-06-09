@@ -12,6 +12,9 @@ pub(crate) mod bspatch;
 /// Boot envs
 pub(crate) mod bectl;
 
+/// Jails
+pub(crate) mod jail;
+
 /// Filesystem stuff (mostly flags related)
 mod fs;
 pub(crate) use fs::{lchflags, unschg_file};

@@ -110,6 +110,10 @@ pub enum ConfigErr
 	/// scope.
 	#[error("Unsupported config: {0}")]
 	Unsupported(String),
+
+	/// Jail resolution error
+	#[error("Jail resolution error: {0}")]
+	Jail(String),
 }
 
 
@@ -131,6 +135,15 @@ pub(crate) fn load_config(conf: &[u8], clargs: &crate::command::FrArgs)
 	// Load from the file
 	let mut conf = load(&conf)?;
 
+	// If we're operating on a jail, resolve its path and use that as the
+	// basedir.  This overrides any basedir given in the config or on
+	// the command line.
+	if let Some(jail) = &clargs.jail {
+		let jpath = crate::util::jail::resolve_path(jail)
+				.map_err(|e| ConfigErr::Jail(e.to_string()))?;
+		conf.basedir = jpath;
+	}
+
 	// And override from CL args as appropriate
 	macro_rules! or {
 		( $fld:ident ) => {
@@ -146,7 +159,9 @@ pub(crate) fn load_config(conf: &[u8], clargs: &crate::command::FrArgs)
 			};
 		};
 	}
-	or!(basedir);
+	if clargs.jail.is_none() {
+		or!(basedir);
+	}
 	or!(workdir);
 	or!(servername);
 

@@ -32,6 +32,13 @@ pub struct FrArgs
 	#[arg(id="as-version", long)]
 	pub(crate) fakeversion: Option<String>,
 
+	/// Operate on a jail.
+	///
+	/// This is a convenience switch that will automatically set
+	/// `--basedir` to the root path of the given jail.
+	#[arg(short, long)]
+	pub(crate) jail: Option<String>,
+
 	/// How many CPU-bound threads to run in parallel
 	/// (default numcpu up to 6).
 	///
@@ -41,7 +48,7 @@ pub struct FrArgs
 	/// With a fast IO subsystem and lots of CPUs, it may sometimes be
 	/// useful to raise this, but the default is probably pretty fast
 	/// anyway.
-	#[arg(short='j', long)]
+	#[arg(short='t', long="threads-cpu")]
 	pub(crate) jobs_cpu: Option<u32>,
 
 	/// How many network request to do in parallel (default 4).
@@ -51,7 +58,7 @@ pub struct FrArgs
 	/// add to server load.  If you're running your own server, and it's
 	/// got lots of bandwidth and high latency, you may gain from raising
 	/// this, but generally you should leave it alone.
-	#[arg(short='J', long)]
+	#[arg(short='T', long="threads-net")]
 	pub(crate) jobs_net: Option<u32>,
 
 
@@ -616,10 +623,12 @@ impl FrArgs
 
 		if let Some(v) = &self.fakeversion
 		{ ret.push(format!("--as-version={v}")); }
+		if let Some(v) = &self.jail
+		{ ret.push(format!("--jail={v}")); }
 		if let Some(v) = &self.jobs_cpu
-		{ ret.push(format!("--jobs-cpu={v}")); }
+		{ ret.push(format!("--threads-cpu={v}")); }
 		if let Some(v) = &self.jobs_net
-		{ ret.push(format!("--jobs-net={v}")); }
+		{ ret.push(format!("--threads-net={v}")); }
 		if let Some(v) = &self.servername
 		{ ret.push(format!("--server={v}")); }
 
