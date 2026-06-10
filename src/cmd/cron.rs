@@ -24,8 +24,9 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	let state = rtdirs.state_load()?;
 
 	// I'm gonna need to know my command name in a few places, so just
-	// pre-figure it...
-	let cmdname = crate::util::cmdname();
+	// pre-figure it...  Include any global targeting flags (e.g. --jail)
+	// so the follow-up commands we suggest operate on the same system.
+	let cmdname = carg.clargs.mk_cmd_prefix();
 
 	// If we're showing kernel installed, that means there _is_ an
 	// upgrade in progress, but not done (or there wouldn't be any

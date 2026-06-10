@@ -641,6 +641,35 @@ impl FrArgs
 
 		ret
 	}
+
+	/// Build a display-friendly invocation prefix (program name plus the
+	/// global flags that control _which_ system we operate on) for use in
+	/// messages that suggest follow-up commands.
+	///
+	/// Without this, suggesting a bare `install` after e.g. `-j somejail
+	/// upgrade` would point the user at the host instead of the jail.  We
+	/// only echo the targeting-relevant flags, and skip `--config` when
+	/// it's left at the default, to keep the suggestion uncluttered.
+	pub(crate) fn mk_cmd_prefix(&self) -> String
+	{
+		let mut ret = crate::util::cmdname();
+
+		// --jail overrides any --basedir (see config::load_config), so
+		// prefer it and don't echo both.
+		if let Some(v) = &self.jail
+		{ ret.push_str(&format!(" --jail={v}")); }
+		else if let Some(p) = &self.basedir
+		{ ret.push_str(&format!(" --basedir={}", p.to_str().unwrap())); }
+
+		if let Some(p) = &self.workdir
+		{ ret.push_str(&format!(" --workdir={}", p.to_str().unwrap())); }
+		if self.config != PathBuf::from("/etc/freebsd-update.conf")
+		{ ret.push_str(&format!(" --config={}", self.config.to_str().unwrap())); }
+		if let Some(v) = &self.fakeversion
+		{ ret.push_str(&format!(" --as-version={v}")); }
+
+		ret
+	}
 }
 
 
@@ -653,4 +682,54 @@ pub fn parse() -> FrArgs
 	crate::core::pool::init_jobs(&ret.jobs_net, &ret.jobs_cpu);
 
 	ret
+}
+
+
+#[cfg(test)]
+mod tests
+{
+	use super::*;
+
+	#[test]
+	fn cmd_prefix_jail()
+	{
+		// A jail invocation should be echoed back, so the follow-up
+		// commands we suggest still target the jail.
+		let args = FrArgs {
+			jail: Some("jf".to_string()),
+			config: PathBuf::from("/etc/freebsd-update.conf"),
+			..Default::default()
+		};
+		let pfx = args.mk_cmd_prefix();
+		assert!(pfx.ends_with(" --jail=jf"), "got {pfx:?}");
+		// Default config shouldn't be echoed.
+		assert!(!pfx.contains("--config"), "got {pfx:?}");
+	}
+
+	#[test]
+	fn cmd_prefix_jail_overrides_basedir()
+	{
+		// --jail wins over --basedir, and we don't echo both.
+		let args = FrArgs {
+			jail: Some("jf".to_string()),
+			basedir: Some(PathBuf::from("/elsewhere")),
+			config: PathBuf::from("/etc/freebsd-update.conf"),
+			..Default::default()
+		};
+		let pfx = args.mk_cmd_prefix();
+		assert!(pfx.contains(" --jail=jf"), "got {pfx:?}");
+		assert!(!pfx.contains("--basedir"), "got {pfx:?}");
+	}
+
+	#[test]
+	fn cmd_prefix_plain()
+	{
+		// No targeting flags -> just the bare command name.
+		let args = FrArgs {
+			config: PathBuf::from("/etc/freebsd-update.conf"),
+			..Default::default()
+		};
+		let pfx = args.mk_cmd_prefix();
+		assert!(!pfx.contains("--"), "got {pfx:?}");
+	}
 }

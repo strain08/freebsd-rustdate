@@ -39,6 +39,10 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	// Split up
 	let CmdArg { clargs, config, version } = carg;
 
+	// Pre-figure our invocation prefix (program name plus global targeting
+	// flags like --jail) for any follow-up commands we suggest.
+	let cmdname = clargs.mk_cmd_prefix();
+
 	// Extract our own args
 	let args = match clargs.command {
 		crate::command::FrCmds::Install(a) => a,
@@ -67,7 +71,6 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	// OK, say what we're doing
 	let upvers = manifest.version();
 	let mt = manifest.mtype();
-	let cmdname = crate::util::cmdname();
 	println!("Installing pending {mt} from {version} to {upvers}");
 
 
@@ -246,7 +249,8 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	println!("Beginning install.\n");
 	let iret = match manifest {
 		Manifest::Fetch(_)   => fetch(&args, &rtdirs, &config, manifest)?,
-		Manifest::Upgrade(_) => upgrade(&args, &rtdirs, &config, manifest)?,
+		Manifest::Upgrade(_) => upgrade(&args, &rtdirs, &config, manifest,
+				&cmdname)?,
 	};
 
 
@@ -363,14 +367,12 @@ fn fetch(args: &FrCmdInstall, rtdirs: &RtDirs, config: &Config,
 
 /// Do the install for a 'upgrade' invocation
 fn upgrade(args: &FrCmdInstall, rtdirs: &RtDirs, config: &Config,
-		manifest: &mut Manifest)
+		manifest: &mut Manifest, cmdname: &str)
 		-> Result<InstRet, anyhow::Error>
 {
 	// Dry run upgrade is a little trickier, since we have to run all 3
 	// steps.
 	let dry = args.dry_run;
-
-	let cmdname = crate::util::cmdname();
 
 
 	// Summaryize the summary

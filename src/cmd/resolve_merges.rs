@@ -10,6 +10,10 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	// Split up
 	let CmdArg { clargs, config: _, version } = carg;
 
+	// Pre-figure our invocation prefix (program name plus global targeting
+	// flags like --jail) for any follow-up commands we suggest.
+	let cmdname = clargs.mk_cmd_prefix();
+
 	// Extract our own args
 	let args = match clargs.command {
 		crate::command::FrCmds::ResolveMerges(a) => a,
@@ -66,7 +70,6 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 
 	// Detailyize
 	use crate::util::plural;
-	let cmdname = crate::util::cmdname();
 	let conflicts = &mut mup.merge_conflict;
 	let nconfls = conflicts.len();
 
