@@ -301,6 +301,17 @@ pub(crate) struct FrCmdFetch
 	#[arg(long)]
 	pub(crate) as_cron: bool,
 
+	/// Install immediately after fetching (like `freebsd-update fetch install`).
+	///
+	/// Pass the literal word `install` to run the `install` step
+	/// automatically once the fetch completes, instead of invoking
+	/// `install` as a separate command.  This only does anything when
+	/// there's actually an update to install; if you're already up to
+	/// date, there's nothing to do.
+	#[arg(value_name = "install",
+			value_parser = clap::builder::PossibleValuesParser::new(["install"]))]
+	pub(crate) then_install: Option<String>,
+
 	// XXX IF we grow more here, we presumably need to add them to
 	// FrCmdCron too, and adjust the cron::run() func to copy them over
 	// when it re-execs.

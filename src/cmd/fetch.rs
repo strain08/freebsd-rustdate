@@ -39,7 +39,12 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 
 	// OK, bust it up so we can move the bits around individually.
 	let CmdArg { clargs, mut config, version } = carg;
-	let _ = clargs;  // Until we need 'em
+
+	// Were we asked to chain an install (`fetch install`)?  We hold onto
+	// this and, if there's anything to install, hand off to install::run()
+	// at the very end.
+	let do_install = matches!(&clargs.command,
+			crate::command::FrCmds::Fetch(f) if f.then_install.is_some());
 
 	// Do the "finalize components" thing, which pulls src outta the list
 	// if we don't seem to have src installed.
@@ -429,6 +434,28 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 
 	// Also give an EOL warning if there is one.
 	if let Some(ew) = server.eol_warning(&version) { println!("\n{ew}"); }
+
+	// If we were asked to chain an install (`fetch install`), do it now
+	// that the manifest is saved.  We only reach here when there's
+	// actually something to install; the already-up-to-date case returned
+	// early above.
+	if do_install
+	{
+		println!("\nProceeding to install...\n");
+
+		// Re-target our args as an `install` invocation and hand off.  A
+		// same-version fetch installs in a single step, so the default
+		// install options (no dry-run, no --all, sync on) are what we want.
+		let mut clargs = clargs;
+		clargs.command = crate::command::FrCmds::Install(
+				crate::command::FrCmdInstall {
+					dry_run: false,
+					all: false,
+					no_sync: false,
+				});
+		let carg = CmdArg { clargs, config, version };
+		return crate::cmd::install::run(carg);
+	}
 
 	Ok(())
 }
