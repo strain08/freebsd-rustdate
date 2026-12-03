@@ -422,6 +422,7 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 
 	// Handle MergeChanges
 	let mut to_merge = HashMap::new();
+	let mut keep_cur: HashSet<PathBuf> = HashSet::new();
 	let dontmerge = merge::dont_merge();
 	if config.merge_changes.len() > 0
 	{
@@ -437,10 +438,6 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 		// We only try that with files though; the dirs/links are on
 		// their own.
 		tm_cur.files.iter().for_each(|(p, f)| {
-			// Right off the bat, if it's one we don't bother with, don't
-			// bother.
-			if dontmerge.contains(p) { return; }
-
 			// While f-u.sh does full comparisons and so will include
 			// e.g. permission-related mismatches, I'm gonna ignore that
 			// and just go with hashes.
@@ -466,6 +463,15 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 				if vof.sha256 == ch { return; }
 			}
 
+			// It's locally changed.  Generated files (password dbs, CA
+			// bundle, ...) we don't merge: as f-u.sh, keep the current
+			// one, which gets regenerated after install anyway.
+			if dontmerge.contains(p)
+			{
+				keep_cur.insert(p.clone());
+				return;
+			}
+
 			// So it's changed, and we have to try merging.  We don't
 			// really _know_ what version of the file the user started
 			// from, but guess it's the entry from old and we'll run with
@@ -474,6 +480,18 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 		});
 	}
 	let to_merge = to_merge;  // Dump mut JIC
+
+	// Keep the current copies of those generated files: drop them from
+	// all three sets so nothing gets installed over them.
+	if !keep_cur.is_empty()
+	{
+		old.remove_paths(&keep_cur);
+		new.remove_paths(&keep_cur);
+		cur.remove_paths(&keep_cur);
+		let kl = keep_cur.len();
+		println!("{kl} locally modified generated file{} kept as-is \
+				(rebuilt after install).", crate::util::plural(kl));
+	}
 	match to_merge.len()
 	{
 		nf if nf > 0 => println!("{nf} modified files to merge."),
