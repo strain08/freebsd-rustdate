@@ -75,6 +75,16 @@ pub fn run(clargs: FrArgs) -> Result<ExitCode, anyhow::Error>
 	let carg = CmdArg { clargs, config, version };
 
 	use line::FrCmds as FC;
+
+	// Like f-u.sh, refuse to update a system whose base is managed by
+	// pkg(8).  Only for the commands that fetch updates for, or write
+	// to, the system; looking at state or cleaning it up stays allowed.
+	if matches!(carg.clargs.command, FC::Fetch{..} | FC::Cron{..}
+			| FC::Upgrade{..} | FC::Install{..} | FC::Extract{..})
+	{
+		crate::check::pkgbase(&carg.config).map_err(anyhow::Error::msg)?;
+	}
+
 	let myex: MyExit = match carg.clargs.command {
 		// Action
 		FC::Fetch{..}   => cmd::fetch::run(carg)?.into(),
