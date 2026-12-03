@@ -124,8 +124,9 @@ pub(crate) fn cap_mkdb(basedir: &Path) -> Result<(), anyhow::Error>
 
 /// Rebuild man indices.
 ///
-/// f-u.sh does some jiggery to see if we need to rebuid anything.  I'm
-/// not going to bother; it's fast enough to just let it run.
+/// As f-u.sh: for each man dir that exists, rebuild unless there's
+/// already a mandoc.db that no file in the tree is newer than.  Notably,
+/// a missing mandoc.db means we _do_ build one.
 pub(crate) fn makewhatis(basedir: &Path) -> Result<(), anyhow::Error>
 {
 	print!("Rebuilding manpage indices...  ");
@@ -136,7 +137,7 @@ pub(crate) fn makewhatis(basedir: &Path) -> Result<(), anyhow::Error>
 	for mdstr in ["usr/share/man", "usr/share/openssl/man"]
 	{
 		let mdir = basedir.join(mdstr);
-		if !mdir.join("mandoc.db").is_file() { continue; }
+		if !needs_makewhatis(&mdir) { continue; }
 
 		let cret = Command::new(CMD).arg(mdir).status()?;
 		match cret.success() {
@@ -147,4 +148,94 @@ pub(crate) fn makewhatis(basedir: &Path) -> Result<(), anyhow::Error>
 
 	println!("Done.");
 	Ok(())
+}
+
+
+/// Does a man dir need its mandoc.db (re)built?  f-u.sh's:
+///
+///   [ -d $D ] || skip
+///   [ -f $D/mandoc.db ] && [ -z "$(find $D -type f -newer $D/mandoc.db)" ] && skip
+fn needs_makewhatis(mdir: &Path) -> bool
+{
+	// symlink_metadata: like find(1), don't follow symlinks.
+	let is_dir = std::fs::symlink_metadata(mdir)
+			.map(|m| m.is_dir()).unwrap_or(false);
+	if !is_dir { return false; }
+
+	let db = mdir.join("mandoc.db");
+	let dbtime = match std::fs::symlink_metadata(&db) {
+		Ok(m) if m.is_file() => match m.modified() {
+			Ok(t) => t,
+			Err(_) => return true,
+		},
+		_ => return true,
+	};
+
+	any_file_newer(mdir, dbtime)
+}
+
+/// Is any regular file under dir (recursively, not following symlinks)
+/// modified more recently than `t`?  Unreadable bits are skipped, as
+/// find(1) would just warn about them.
+fn any_file_newer(dir: &Path, t: std::time::SystemTime) -> bool
+{
+	let rd = match std::fs::read_dir(dir) {
+		Ok(r) => r,
+		Err(_) => return false,
+	};
+	for ent in rd.flatten()
+	{
+		let ft = match ent.file_type() { Ok(f) => f, Err(_) => continue };
+		if ft.is_dir()
+		{
+			if any_file_newer(&ent.path(), t) { return true; }
+		}
+		else if ft.is_file()
+		{
+			let newer = ent.metadata().and_then(|m| m.modified())
+					.map(|m| m > t).unwrap_or(false);
+			if newer { return true; }
+		}
+	}
+	false
+}
+
+
+#[cfg(test)]
+mod tests
+{
+	use super::needs_makewhatis;
+	use std::time::{Duration, SystemTime};
+	use std::fs::{self, File};
+
+	fn touch_at(p: &std::path::Path, t: SystemTime)
+	{
+		let f = File::create(p).unwrap();
+		f.set_modified(t).unwrap();
+	}
+
+	#[test]
+	fn makewhatis_decision()
+	{
+		let td = tempfile::tempdir().unwrap();
+		let man = td.path().join("man");
+
+		// No dir: nothing to do
+		assert!(!needs_makewhatis(&man));
+
+		// Dir, but no mandoc.db: build one (the old code skipped this)
+		fs::create_dir_all(man.join("man1")).unwrap();
+		let old = SystemTime::now() - Duration::from_secs(3600);
+		touch_at(&man.join("man1/ls.1.gz"), old);
+		assert!(needs_makewhatis(&man));
+
+		// db newer than everything: skip
+		touch_at(&man.join("mandoc.db"), SystemTime::now());
+		assert!(!needs_makewhatis(&man));
+
+		// A page updated after the db: rebuild
+		touch_at(&man.join("man1/cp.1.gz"),
+				SystemTime::now() + Duration::from_secs(60));
+		assert!(needs_makewhatis(&man));
+	}
 }
