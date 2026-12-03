@@ -245,25 +245,22 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	}
 
 	// Don't need the component layer anymore
-	let cv_all = cv_all.into_metadata();
+	let mut cv_all = cv_all.into_metadata();
 	let cv_old = cv_old.into_metadata();
 
-	// f-u.sh seems to collate these together.  I'm not sure why...
-	// shouldn't the _all already have the meaningful information anyway?
-	// Actually, it doesn't even collate, it just combines, but later
-	// uses mostly uniq-ify?
-	if true
+	// f-u.sh uses INDEX-OLD + INDEX-ALL together as the "old" side
+	// (`sort INDEX-OLD INDEX-ALL`).  That matters for files a patch
+	// _removed_: they're in INDEX-OLD, but not INDEX-ALL (e.g. 15.0's
+	// /usr/include/openssl/conf_api.h).  A system that never got that
+	// patch still has the file, and the upgrade should remove it.  So
+	// fold those into our old side; they get scanned below like anything
+	// else, and if they're already gone, the not-present filtering drops
+	// them.
+	let nfold = fold_old_only(&mut cv_all, &cv_old);
+	if nfold > 0
 	{
-		let allpaths = cv_all.allpaths_hashset();
-		let oldpaths = cv_old.allpaths_hashset();
-		let oonld = oldpaths.difference(&allpaths);
-		let oocnt = oonld.clone().into_iter().count();
-		if oocnt > 0
-		{
-			eprintln!("I was wrong, there are {oocnt} entries only on old!");
-			dbg!(&oonld);
-			bail!("Bad programmer, no cookie!");
-		}
+		println!("{nfold} file{} removed by {version} patches also \
+				considered.", crate::util::plural(nfold));
 	}
 	let old_server = server;
 
@@ -367,12 +364,14 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	/*
 	 * Do various scanning and modifying of our expected work.
 	 */
-	// If there's anything in the new-version all that wasn't in the
-	// current-version all, expand our current system scan results to
-	// include it.
+	// If there's anything in the new-version all (or folded into old
+	// from the current version's INDEX-OLD) that we haven't scanned yet,
+	// expand our current system scan results to include it.
 	let scanpaths: Vec<_> = {
 		let curpaths = cur.allpaths_hashset();
-		new.allpaths_hashset().into_iter()
+		let mut sp: HashSet<&std::path::Path> = new.allpaths_hashset();
+		sp.extend(old.allpaths_hashset());
+		sp.into_iter()
 				.filter(|p| !curpaths.contains(p))
 				.map(|p| p.to_path_buf()).collect()
 	};
@@ -1075,4 +1074,87 @@ mod tests
 		let new = comps(&["world/base"]);
 		assert_eq!(replacement_kernel(&dbg, &new), None);
 	}
+}
+
+
+#[cfg(test)]
+mod fold_tests
+{
+	use super::fold_old_only;
+	use crate::metadata::Metadata;
+	use std::path::Path;
+
+	fn md(lines: &str) -> Metadata
+	{
+		let mut r = lines.as_bytes();
+		crate::metadata::parse_reader(&mut r).unwrap().into_metadata()
+	}
+
+	// Real lines from 15.0's INDEX-ALL / INDEX-OLD: a 15.0 patch removed
+	// /usr/include/openssl/conf_api.h, so it's only in INDEX-OLD.
+	const ALL: &str = "\
+src|src|/usr/src/crypto/openssl/include/openssl/conf_api.h|f|0|0|0644|0|38dce9e9e0a438fcaf1d173c26e61c821bfd3756e221e3be76cf010580ac52f7|
+";
+	const OLD: &str = "\
+src|src|/usr/src/crypto/openssl/include/openssl/conf_api.h|f|0|0|0644|0|a66bcc69464235679980efc4a687a4fe036388da91173809ca45c0a3cfe47a5b|
+world|base|/usr/include/openssl/conf_api.h|f|0|0|0444|0|a66bcc69464235679980efc4a687a4fe036388da91173809ca45c0a3cfe47a5b|
+world|base|/usr/include/added_then_dropped.h|-||||||
+";
+
+	#[test]
+	fn old_only_entries_join_the_old_side()
+	{
+		let mut all = md(ALL);
+		let old = md(OLD);
+
+		let n = fold_old_only(&mut all, &old);
+		assert_eq!(n, 1);
+
+		// The removed-by-patch file is now on the old side, with its
+		// release contents, so an unpatched system will have it scanned
+		// and removed by the upgrade.
+		let gone = Path::new("/usr/include/openssl/conf_api.h");
+		let f = all.files.get(gone).expect("old-only file folded in");
+		assert_eq!(f.sha256.to_buf().to_string(),
+				"a66bcc69464235679980efc4a687a4fe036388da91173809ca45c0a3cfe47a5b");
+
+		// Paths in both keep INDEX-ALL's (latest) entry
+		let src = Path::new("/usr/src/crypto/openssl/include/openssl/conf_api.h");
+		assert_eq!(all.files.get(src).unwrap().sha256.to_buf().to_string(),
+				"38dce9e9e0a438fcaf1d173c26e61c821bfd3756e221e3be76cf010580ac52f7");
+
+		// "Not present" lines aren't carried over
+		assert!(all.dashes.is_empty());
+		assert_eq!(all.len(), 2);
+	}
+
+	#[test]
+	fn nothing_to_fold()
+	{
+		let mut all = md(ALL);
+		let old = md(ALL);
+		assert_eq!(fold_old_only(&mut all, &old), 0);
+		assert_eq!(all.len(), 1);
+	}
+}
+
+
+/// Fold entries that are only in the current release's INDEX-OLD into
+/// its INDEX-ALL, giving the "old" side of an upgrade as f-u.sh does
+/// (`sort INDEX-OLD INDEX-ALL`).  Those are files a patch removed.
+/// Where both have a path, INDEX-ALL's (latest) entry stays.  INDEX-OLD's
+/// "-" (expected not present) lines aren't carried over: for a path not
+/// in INDEX-ALL there's nothing to do with them.  Returns how many
+/// entries were added.
+fn fold_old_only(all: &mut crate::metadata::Metadata,
+		old: &crate::metadata::Metadata) -> usize
+{
+	let allpaths: HashSet<PathBuf> = all.allpaths_hashset().into_iter()
+			.map(|p| p.to_path_buf()).collect();
+	let mut only = old.clone();
+	only.remove_paths(&allpaths);
+	only.dashes.clear();
+	let n = only.len();
+	all.extend(only);
+	n
 }

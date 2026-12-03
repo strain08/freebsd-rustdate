@@ -19,6 +19,8 @@ pub(crate) use structs::Metadata;
 /// Full parsing
 mod parse;
 pub(crate) use parse::ParseFileErr;
+#[cfg(test)]
+pub(crate) use parse::reader as parse_reader;
 
 /// MetadataGroup handling; this is most of the things related to a given
 /// metadata file.
