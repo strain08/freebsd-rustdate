@@ -27,8 +27,9 @@ pub struct FrArgs
 	///
 	/// This probably has limited uses.  You would probably only need to
 	/// specify it if we can't figure out the version normally, which we
-	/// usually can.  Even with a `--basedir`, if we can run that
-	/// basedir's `freebsd-version`, we should get the right answer.
+	/// usually can.  With a `--basedir`, we read the version out of that
+	/// tree's `freebsd-version` and kernel (without running anything from
+	/// it), so this is only needed if those are missing.
 	#[arg(id="as-version", long)]
 	pub(crate) fakeversion: Option<String>,
 

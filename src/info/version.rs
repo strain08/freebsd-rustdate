@@ -76,8 +76,144 @@ pub(crate) fn mk_patch_str(patch: Option<u32>) -> String
 use std::path::Path;
 pub(crate) fn get(bdir: &Path) -> Result<Version, anyhow::Error>
 {
+	// For the system we're running on, its own freebsd-version is ours
+	// to trust.  For any other tree, don't execute anything out of it:
+	// whoever controls the tree would get to run code as us (usually
+	// root).  Read the same info freebsd-version would instead.
+	if bdir != Path::new("/")
+	{
+		return get_basedir(bdir);
+	}
+
 	let vout = run_freebsd_version(bdir)?;
 	parse_freebsd_version(&vout)
+}
+
+
+/// Version info for a non-/ basedir, without executing anything in it.
+///
+/// - Userland: the USERLAND_VERSION baked into <bdir>/bin/freebsd-version
+///   (it's a sh script; that's all `freebsd-version -u` prints).
+/// - Kernel: what `freebsd-version -k` does; find the kernel via the
+///   loader.conf's, and pull the version from its what(1) string.  If
+///   there's no kernel (common in jails), use the userland version.
+fn get_basedir(bdir: &Path) -> Result<Version, anyhow::Error>
+{
+	use crate::util::path_join;
+	use anyhow::anyhow;
+
+	let fvfile = path_join(bdir, "/bin/freebsd-version");
+	let script = std::fs::read(&fvfile).map_err(|e| anyhow!(
+			"Can't read {} to find the installed version ({e}); \
+			use --as-version to give it", fvfile.display()))?;
+	let user = parse_userland_script(&script)
+			.map_err(|e| anyhow!("{}: {e}", fvfile.display()))?;
+
+	let kernel = basedir_kernel_version(bdir).unwrap_or_else(|| user.clone());
+	Ok(Version { kernel, user })
+}
+
+
+/// Pull USERLAND_VERSION="..." out of a freebsd-version script.
+fn parse_userland_script(script: &[u8]) -> Result<AVersion, anyhow::Error>
+{
+	let s = String::from_utf8_lossy(script);
+	for line in s.lines()
+	{
+		if let Some(v) = line.trim().strip_prefix("USERLAND_VERSION=")
+		{
+			let v = v.trim().trim_matches('"');
+			return parse_version_row(v, "userland");
+		}
+	}
+	anyhow::bail!("no USERLAND_VERSION found")
+}
+
+
+/// Installed kernel version under a basedir, as `freebsd-version -k`
+/// would find it.  None if we can't find/read/parse one.
+fn basedir_kernel_version(bdir: &Path) -> Option<AVersion>
+{
+	use crate::util::path_join;
+
+	// freebsd-version: $LOADER_DIR/${kernel:-kernel}/${bootfile:-kernel}
+	let mut kernel  = "kernel".to_string();
+	let mut bootfile = "kernel".to_string();
+	for lc in ["/boot/defaults/loader.conf", "/boot/loader.conf",
+			"/boot/loader.conf.local"]
+	{
+		let data = match std::fs::read(path_join(bdir, lc)) {
+			Ok(d) => d,
+			Err(_) => continue,
+		};
+		for line in String::from_utf8_lossy(&data).lines()
+		{
+			match parse_loader_line(line) {
+				Some(("kernel", v))   => kernel = v.to_string(),
+				Some(("bootfile", v)) => bootfile = v.to_string(),
+				_ => (),
+			}
+		}
+	}
+
+	// Stay inside the tree.
+	if kernel.split('/').chain(bootfile.split('/')).any(|c| c == "..")
+	{ return None; }
+
+	let kfile = path_join(bdir, format!("/boot/{kernel}/{bootfile}"));
+	let data = std::fs::read(kfile).ok()?;
+	parse_kernel_whatstr(&data)
+}
+
+
+/// freebsd-version's loader.conf matching: a line that starts with
+/// `name=value` or `name="value"`, value from [-./0-9A-Z_a-z].
+fn parse_loader_line(line: &str) -> Option<(&str, &str)>
+{
+	let (name, rest) = line.split_once('=')?;
+	let mut nc = name.chars();
+	let first = nc.next()?;
+	if !(first.is_ascii_alphabetic() || first == '_') { return None; }
+	if !nc.all(|c| c.is_ascii_alphanumeric() || c == '_') { return None; }
+
+	let ok = |c: char| c.is_ascii_alphanumeric() || "-./_".contains(c);
+	let val = match rest.strip_prefix('"') {
+		Some(q) => {
+			let end = q.find('"')?;
+			let v = &q[..end];
+			if v.is_empty() || !v.chars().all(ok) { return None; }
+			v
+		},
+		None => {
+			// LOADER_RE1: the longest valid prefix, then anything
+			let end = rest.find(|c: char| !ok(c)).unwrap_or(rest.len());
+			if end == 0 { return None; }
+			&rest[..end]
+		},
+	};
+	Some((name, val))
+}
+
+
+/// `what -qs <kernel> | sed -n 's/^FreeBSD \([-.0-9A-Za-z]*\) .*$/\1/p'`
+///
+/// what(1): the text after the first "@(#)", up to a `"`, `>`, `\`,
+/// newline, or NUL.
+fn parse_kernel_whatstr(data: &[u8]) -> Option<AVersion>
+{
+	let pat = b"@(#)";
+	let start = data.windows(pat.len()).position(|w| w == pat)? + pat.len();
+	let rest = &data[start..];
+	let end = rest.iter().position(|c| b"\">\\\n\0".contains(c))
+			.unwrap_or(rest.len());
+	let ws = std::str::from_utf8(&rest[..end]).ok()?;
+
+	let vers = ws.strip_prefix("FreeBSD ")?;
+	let (vers, _) = vers.split_once(' ')?;
+	if vers.is_empty()
+		|| !vers.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
+	{ return None; }
+	vers.parse().ok()
 }
 
 
@@ -243,6 +379,55 @@ mod tests
 		assert_eq!(vers.user.release, "12.3");
 		assert_eq!(vers.user.reltype, "RELEASE");
 		assert_eq!(vers.user.patch, Some(2));
+	}
+
+	#[test]
+	fn userland_script()
+	{
+		let s = b"#!/bin/sh\nset -e\nUSERLAND_VERSION=\"15.1-RELEASE-p8\"\n: ${ROOT:=}\n";
+		let v = parse_userland_script(s).unwrap();
+		assert_eq!(v.to_string(), "15.1-RELEASE-p8");
+		assert!(parse_userland_script(b"#!/bin/sh\necho hi\n").is_err());
+	}
+
+	#[test]
+	fn loader_lines()
+	{
+		assert_eq!(parse_loader_line("kernel=\"kernel.old\""),
+				Some(("kernel", "kernel.old")));
+		assert_eq!(parse_loader_line("kernel=GENERIC # comment"),
+				Some(("kernel", "GENERIC")));
+		assert_eq!(parse_loader_line("bootfile=\"kernel\"  "),
+				Some(("bootfile", "kernel")));
+		assert_eq!(parse_loader_line("# kernel=foo"), None);
+		assert_eq!(parse_loader_line(" kernel=foo"), None);
+		assert_eq!(parse_loader_line("kernel=$(evil)"), None);
+		assert_eq!(parse_loader_line("kernel=\"\""), None);
+	}
+
+	#[test]
+	fn kernel_whatstr()
+	{
+		let mut k = b"\x7fELF junk\0more@(#)FreeBSD 15.1-RELEASE-p8 releng/15.1-n283714-3eb35a58c777 GENERIC amd64\n\0@(#)other".to_vec();
+		let v = parse_kernel_whatstr(&k).unwrap();
+		assert_eq!(v.to_string(), "15.1-RELEASE-p8");
+
+		// First what-string isn't the FreeBSD one -> nothing, like the sed
+		k.splice(0..0, b"@(#)something else\0".iter().copied());
+		assert!(parse_kernel_whatstr(&k).is_none());
+		assert!(parse_kernel_whatstr(b"no marker here").is_none());
+	}
+
+	/// Our native reading must agree with the real freebsd-version on
+	/// the system the tests run on (FreeBSD only, like the sysctl tests).
+	#[test]
+	fn basedir_matches_freebsd_version()
+	{
+		let real = parse_freebsd_version(&run_freebsd_version(
+				Path::new("/")).unwrap()).unwrap();
+		let native = get_basedir(Path::new("/")).unwrap();
+		assert_eq!(native.user, real.user);
+		assert_eq!(native.kernel, real.kernel);
 	}
 
 	#[test]
