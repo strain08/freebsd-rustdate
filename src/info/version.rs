@@ -81,6 +81,32 @@ pub(crate) fn get(bdir: &Path) -> Result<Version, anyhow::Error>
 }
 
 
+/// Get the installed version of a jail.
+///
+/// A jail runs on the host's kernel and has no kernel of its own, so as
+/// with `freebsd-update -j`, the jail's userland version is all there is;
+/// we use it for both kernel and user.
+pub(crate) fn get_jail(jid: i64) -> Result<Version, anyhow::Error>
+{
+	let vout = crate::util::jail::userland_version(jid)?;
+	parse_userland_only(&vout)
+}
+
+fn parse_userland_only(vout: &[u8]) -> Result<Version, anyhow::Error>
+{
+	let vstr = std::str::from_utf8(vout)
+		.map_err(|e| anyhow::anyhow!("Error parsing jail version: {e}"))?;
+	let lines: Vec<&str> = vstr.lines().filter(|l| !l.is_empty()).collect();
+	if lines.len() != 1
+	{
+		anyhow::bail!("Expected 1 line of jail version, not {}", lines.len());
+	}
+	let user = parse_version_row(lines[0], "user")?;
+	let kernel = user.clone();
+	Ok(Version { kernel, user })
+}
+
+
 /// Generate a fake version from a given string
 pub(crate) fn fake(vstr: &str) -> Result<Version, anyhow::Error>
 {
@@ -217,6 +243,19 @@ mod tests
 		assert_eq!(vers.user.release, "12.3");
 		assert_eq!(vers.user.reltype, "RELEASE");
 		assert_eq!(vers.user.patch, Some(2));
+	}
+
+	#[test]
+	fn jail_version()
+	{
+		let vers = parse_userland_only(b"15.1-RELEASE-p8\n").unwrap();
+		assert_eq!(vers.user.release, "15.1");
+		assert_eq!(vers.user.patch, Some(8));
+		assert_eq!(vers.kernel, vers.user);
+
+		// Garbage / multi-line output is rejected
+		assert!(parse_userland_only(b"").is_err());
+		assert!(parse_userland_only(b"15.1-RELEASE\n15.0-RELEASE\n").is_err());
 	}
 
 	#[test]

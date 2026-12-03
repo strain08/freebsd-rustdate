@@ -67,6 +67,9 @@ pub struct Config
 	///
 	/// XXX This is just an idea, and isn't tested or supported.
 	pub(crate) boot_env_root: Option<String>,
+
+	/// The jail we're operating on, if invoked with `--jail`.
+	pub(crate) jail: Option<crate::util::jail::JailInfo>,
 }
 
 
@@ -139,9 +142,11 @@ pub(crate) fn load_config(conf: &[u8], clargs: &crate::command::FrArgs)
 	// basedir.  This overrides any basedir given in the config or on
 	// the command line.
 	if let Some(jail) = &clargs.jail {
-		let jpath = crate::util::jail::resolve_path(jail)
+		let jinfo = crate::util::jail::resolve(jail)
 				.map_err(|e| ConfigErr::Jail(e.to_string()))?;
-		conf.basedir = jpath;
+		conf.basedir = jinfo.path.clone();
+		conf.jail = Some(jinfo);
+		apply_jail_defaults(&mut conf);
 	}
 
 	// And override from CL args as appropriate
@@ -167,6 +172,26 @@ pub(crate) fn load_config(conf: &[u8], clargs: &crate::command::FrArgs)
 
 
 	Ok(conf)
+}
+
+
+/// Adjust the config for operating on a jail.
+///
+/// A jail runs on the host's kernel; nothing under its /boot is ever
+/// used.  So we drop the kernel component (and any subcomponent of it),
+/// and ignore everything under /boot (the world component also ships
+/// loader bits there).  That keeps us from adding/updating/backing up
+/// kernel files in the jail, and from treating a jail upgrade as needing
+/// a reboot.  If you really want /boot maintained (e.g., the tree is a
+/// disk image rather than a jail), use `--basedir` instead.
+fn apply_jail_defaults(conf: &mut Config)
+{
+	use crate::components::BaseComponent;
+	conf.components.retain(|c| c.comp != BaseComponent::Kernel);
+
+	let boot = Regex::new("^/boot(/|$)").expect("I can rite regex");
+	conf.ignore_paths.push(boot.clone());
+	conf.ids_ignore_paths.push(boot);
 }
 
 
@@ -581,6 +606,33 @@ MergeChanges /etc/ /boot/device.hints
 		args.servername = Some(dg.to_string());
 		let conf = load_config(DEFCONF, &args).unwrap();
 		assert_eq!(conf.servername, dg);
+	}
+
+	#[test]
+	fn jail_defaults()
+	{
+		let mut conf = load(b"Components src world kernel/generic kernel\n\
+				IgnorePaths /foo").unwrap();
+		super::apply_jail_defaults(&mut conf);
+
+		// No kernel left, everything else kept
+		let mut cstrs: Vec<String> = conf.components.iter()
+				.map(|c| c.to_string()).collect();
+		cstrs.sort_unstable();
+		assert_eq!(cstrs, ["src", "world"]);
+
+		// /boot and everything under it ignored, for updates and check-sys
+		for ign in [&conf.ignore_paths, &conf.ids_ignore_paths]
+		{
+			let m = |p: &str| ign.iter().any(|r| r.is_match(p));
+			assert!(m("/boot"));
+			assert!(m("/boot/kernel/kernel"));
+			assert!(m("/boot/loader.efi"));
+			assert!(!m("/bootstrap"));
+			assert!(!m("/usr/boot"));
+		}
+		// Pre-existing ignores kept
+		assert!(conf.ignore_paths.iter().any(|r| r.is_match("/foo/bar")));
 	}
 
 	#[test]

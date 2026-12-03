@@ -325,6 +325,12 @@ fn fetch(args: &FrCmdInstall, rtdirs: &RtDirs, config: &Config,
 	// added/updated and get the MetadataLine's for 'em.
 	use crate::util::uniq_vecs;
 	let ipaths = uniq_vecs(&mut [added, updated]);
+
+	// Is anything kernel-y changing?  f-u.sh only kldxref's if so.
+	use crate::util::is_kernel_dir;
+	let touches_boot = ipaths.iter().any(|p| is_kernel_dir(p))
+			|| removed.iter().any(|p| is_kernel_dir(p));
+
 	let ilines = mf.new.get_from_paths(ipaths);
 
 	// Split out into the different types.
@@ -335,8 +341,10 @@ fn fetch(args: &FrCmdInstall, rtdirs: &RtDirs, config: &Config,
 	// And now the action
 	//
 
-	// Do the kernel backup first.
-	if !dry { install::backup_kernel(config.basedir())?; }
+	// Do the kernel backup first.  A jail has no kernel of its own to
+	// back up.
+	if !dry && config.jail.is_none()
+	{ install::backup_kernel(config.basedir())?; }
 
 	// Install the bits
 	install::split(smd, rtdirs, config.basedir(), dry)?;
@@ -349,8 +357,8 @@ fn fetch(args: &FrCmdInstall, rtdirs: &RtDirs, config: &Config,
 	}
 
 
-	// kldxref on non-dry
-	if !dry { install::kldxref(config.basedir())?; }
+	// kldxref on non-dry, if we touched anything in /boot
+	if !dry && touches_boot { install::kldxref(config.basedir())?; }
 
 	// Kick the postworld bits
 	if !dry { post_world(config.basedir())? };
@@ -411,29 +419,39 @@ fn upgrade(args: &FrCmdInstall, rtdirs: &RtDirs, config: &Config,
 	use crate::util::is_kernel_dir;
 
 
+	// Kernel means "everything that starts with /boot" by our meaning,
+	// so strip down to those things.
+	let klines: HashMap<_, _> = ilines.iter().filter_map(|(p, m)| {
+		match is_kernel_dir(p) {
+			false => None,
+			true  => Some((p.clone(), m.clone())),
+		}
+	}).collect();
+	let kremoved: Vec<_> = removed.iter().filter_map(|p| {
+		match is_kernel_dir(p) {
+			false => None,
+			true  => Some(p),
+		}
+	}).collect();
+
+	// If there's nothing kernel-y to do (always the case for a jail,
+	// where /boot is ignored), there's no kernel step: no backup, no
+	// kldxref, and no stopping for a reboot.  As f-u.sh, which only asks
+	// for the reboot if the kernel INDEX bits are non-empty.
+	if !mu.kernel && klines.is_empty() && kremoved.is_empty()
+	{
+		println!("No kernel updates to install.");
+		mu.kernel = true;
+	}
+
 	// Do we need to install the kernel stuff?
 	if !mu.kernel
 	{
-		// Kernel means "everything that starts with /boot" by our
-		// meaning, so strip down to those things.
 		println!("Installing kernel...");
 
-		// Backup the kernel first
-		if !dry { install::backup_kernel(config.basedir())?; }
-
-		// Filter down our install/remove lists.
-		let klines: HashMap<_, _> = ilines.iter().filter_map(|(p, m)| {
-			match is_kernel_dir(p) {
-				false => None,
-				true  => Some((p.clone(), m.clone())),
-			}
-		}).collect();
-		let kremoved: Vec<_> = removed.iter().filter_map(|p| {
-			match is_kernel_dir(p) {
-				false => None,
-				true  => Some(p),
-			}
-		}).collect();
+		// Backup the kernel first.  A jail has no kernel of its own.
+		if !dry && config.jail.is_none()
+		{ install::backup_kernel(config.basedir())?; }
 
 		// Now we can smd-ify
 		let smd = split_metadata(klines);

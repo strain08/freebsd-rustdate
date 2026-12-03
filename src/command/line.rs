@@ -32,10 +32,15 @@ pub struct FrArgs
 	#[arg(id="as-version", long)]
 	pub(crate) fakeversion: Option<String>,
 
-	/// Operate on a jail.
+	/// Operate on a (running) jail, given by name or jid.
 	///
-	/// This is a convenience switch that will automatically set
-	/// `--basedir` to the root path of the given jail.
+	/// This sets `--basedir` to the root path of the given jail, and
+	/// reads the jail's version from inside the jail.  Since a jail runs
+	/// on the host's kernel, it also drops the `kernel` component and
+	/// ignores everything under `/boot` in the jail; so no kernel files
+	/// are installed or backed up there, and upgrades don't stop to ask
+	/// for a reboot.  To maintain `/boot` in a tree anyway (e.g. a disk
+	/// image), use `--basedir` instead.
 	#[arg(short, long)]
 	pub(crate) jail: Option<String>,
 

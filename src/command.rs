@@ -64,9 +64,12 @@ pub fn run(clargs: FrArgs) -> Result<ExitCode, anyhow::Error>
 	init(&clargs)?;
 
 	// We'll want version info usually
-	let version = match &clargs.fakeversion {
-		Some(x) => crate::info::version::fake(x)?,
-		None => crate::info::version::get(config.basedir())?,
+	// For a jail, ask inside the jail; never run the jail's own
+	// freebsd-version on the host.
+	let version = match (&clargs.fakeversion, &config.jail) {
+		(Some(x), _)    => crate::info::version::fake(x)?,
+		(None, Some(j)) => crate::info::version::get_jail(j.jid)?,
+		(None, None)    => crate::info::version::get(config.basedir())?,
 	};
 
 	let carg = CmdArg { clargs, config, version };
