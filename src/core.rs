@@ -25,3 +25,6 @@ pub(crate) mod merge;
 
 /// Installing bits
 pub(crate) mod install;
+
+/// Server tag (patchlevel) sanity checks
+pub(crate) mod tagsanity;

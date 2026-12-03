@@ -85,6 +85,11 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	// Set copy of dirnames the server object accesses internally
 	server.set_filesdir(rtdirs.files().to_path_buf());
 
+	// Refuse a mirror offering an older patchlevel than we run or have
+	// already seen (replayed old tag).  f-u.sh fetch_tagsanity().
+	crate::core::tagsanity::check_and_record(server.keytag_patchnum(),
+			&version.kernel, &version, config.workdir())?;
+
 
 
 	/*

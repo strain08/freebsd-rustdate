@@ -68,6 +68,11 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	let mut server = crate::server::Server::find(&config.servername,
 			&version.kernel, &config.keyprint)?;
 	server.set_filesdir(rtdirs.files().to_path_buf());
+
+	// Refuse a mirror offering an older patchlevel than we run or have
+	// already seen (replayed old tag).  f-u.sh fetch_tagsanity().
+	crate::core::tagsanity::check_and_record(server.keytag_patchnum(),
+			&version.kernel, &version, config.workdir())?;
 	let metadatas = &["all", "old"];
 
 	print!("Loading metadata index for {version}...");
