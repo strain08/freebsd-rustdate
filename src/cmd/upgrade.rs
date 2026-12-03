@@ -172,12 +172,54 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	// The heuristic f-u.sh uses is ">50% of files", which...  well, it's
 	// a heuristic.
 	//
+	// The running kernel's config as a component name (f-u.sh's KCOMP:
+	// lowercased `uname -i`), if we're upgrading the system we run on.
+	// For any other basedir (or a jail), the running kernel says nothing
+	// about what's in the tree, so we leave kernels to the heuristic.
+	let isroot = config.basedir() == std::path::Path::new("/");
+	let kconf: Option<String> = match isroot {
+		true  => Some(crate::info::kernel::conf()?.to_lowercase()),
+		false => None,
+	};
+	// Only parses if it's a kernel config FreeBSD distributes at all.
+	let kcomp: Option<crate::components::Component> = kconf.as_ref()
+			.and_then(|k| format!("kernel/{k}").parse().ok());
+
 	// XXX Maybe we should be doing this on the fetch side as well?
 	if true
 	{
 		println!("Filtering components...");
 		let curpaths = cur.allpaths_hashset_nodash();
-		let keepcomps = cv_all.components_check(&curpaths);
+		let mut keepcomps = cv_all.components_check(&curpaths);
+
+		// Kernel handling, as f-u.sh's upgrade_guess_components().
+		if let Some(kname) = &kconf
+		{
+			use crate::components::BaseComponent as BC;
+			match running_kernel_kind(kcomp.as_ref(), &cv_all.components())
+			{
+			RunningKernel::Distributed(kc) => {
+				// The kernel often isn't where INDEX-ALL says it'd be,
+				// which can fool the heuristic; if we're running one of
+				// this release's kernel configs, it's installed.
+				keepcomps.insert(kc);
+			},
+			RunningKernel::Custom => {
+				// Custom kernel.  f-u.sh warns that it won't be updated,
+				// but the heuristic may still pick kernel/generic (its
+				// modules share names), which would install GENERIC over
+				// it.  Actually leave it alone, as the warning says.
+				keepcomps.retain(|c| c.comp != BC::Kernel);
+				println!("\nWARNING: This system is running a \"{kname}\" \
+						kernel, which is not a\nkernel configuration \
+						distributed as part of FreeBSD {version}.\n\
+						This kernel will not be updated: you MUST update \
+						the kernel manually\nbefore running `{cmdname} \
+						install`.\n");
+			},
+			RunningKernel::NoKernels => (),
+			}
+		}
 
 		let rmcomps: HashSet<_> = cv_all.components().difference(&keepcomps)
 				.map(|c| c.clone()).collect();
@@ -275,6 +317,30 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 			bail!("Invalid metafiles, bailing.");
 		},
 	};
+	// f-u.sh's upgrade_guess_new_kernel(): if we're running (and so
+	// keeping) a distributed kernel config that the new release no
+	// longer ships, switch to kernel/generic.  This has to be decided
+	// against the _unfiltered_ new index, and before we filter it below,
+	// or kernel/generic would already have been pruned away.
+	if let Some(kc) = kcomp.as_ref().filter(|kc| config.components.contains(kc))
+	{
+		let newcomps = mdidx.parse_one(rtdirs.tmp(), "all")
+				.map_err(|e| anyhow::anyhow!("Parsing {} INDEX-ALL: {} \
+					error(s)", upargs.release, e.len()))?
+				.components();
+		if let Some(generic) = replacement_kernel(kc, &newcomps)
+		{
+			println!("\nWARNING: This system is running a \"{}\" kernel, \
+					which is not a\nkernel configuration distributed as \
+					part of FreeBSD {}.\nAs part of upgrading to FreeBSD {}, \
+					this kernel will be\nreplaced with a \"generic\" kernel.  \
+					Review with `{cmdname} show-install`\nbefore \
+					installing.\n", kconf.as_deref().unwrap_or("?"),
+					upargs.release, upargs.release);
+			config.components.insert(generic);
+		}
+	}
+
 	print!("Parsing metadata files...  ");
 	stdout().flush()?;
 	let mut all = mdidx.parse_one_full("all", rtdirs.tmp(), &config)?;
@@ -286,26 +352,6 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	// the component level.
 	all.keep_components(&config.components);
 	let all = all.into_metadata();
-
-
-	// f-u.sh will replace a non-GENERIC kernel with a GENERIC one, which
-	// seems not great.  But, we'll go with it...
-	//
-	// OTOH, if <basedir> isn't /, then the running kernel doesn't really
-	// tell us a darn thing about what should be in the system image
-	// we're working on, so just forget it.
-	let kconf = crate::info::kernel::conf().unwrap();
-	let isroot = config.basedir().to_str() == Some("/");
-	if isroot && kconf != "GENERIC"
-	{
-		println!("\n    WARNING  --  WARNING  --  WARNING");
-		println!("This system is running a {kconf} kernel, which is not\n\
-				a distributed kernel config.  As part of upgrading, this\n\
-				kernel will be replaced with a GENERIC kernel.");
-		println!("    WARNING  --  WARNING  --  WARNING\n");
-		// If this is duplicated work, it's unimportant
-		config.components.insert("kernel/generic".parse().unwrap());
-	}
 
 
 	/*
@@ -917,5 +963,98 @@ fn check(carg: &CmdArg) -> Result<(), anyhow::Error>
 					errs.join("\n  - "));
 			Err(estr)
 		},
+	}
+}
+
+
+/// What the running kernel is, relative to a release's components.
+#[derive(Debug, PartialEq, Eq)]
+enum RunningKernel
+{
+	/// One of the release's own kernel configs
+	Distributed(crate::components::Component),
+	/// The release has kernels, but not this config: a custom kernel
+	Custom,
+	/// The (configured) release has no kernel components at all
+	NoKernels,
+}
+
+/// f-u.sh upgrade_guess_components() kernel classification.  `kcomp` is
+/// the running config as a component, None if it isn't even a name
+/// FreeBSD distributes.
+fn running_kernel_kind(kcomp: Option<&crate::components::Component>,
+		relcomps: &HashSet<crate::components::Component>) -> RunningKernel
+{
+	use crate::components::BaseComponent as BC;
+	if let Some(kc) = kcomp.filter(|kc| relcomps.contains(kc))
+	{ return RunningKernel::Distributed(kc.clone()); }
+	match relcomps.iter().any(|c| c.comp == BC::Kernel) {
+		true  => RunningKernel::Custom,
+		false => RunningKernel::NoKernels,
+	}
+}
+
+/// f-u.sh upgrade_guess_new_kernel(): if the new release doesn't ship
+/// the kernel config we run, the kernel/generic to switch to (if it
+/// ships that).
+fn replacement_kernel(kc: &crate::components::Component,
+		newcomps: &HashSet<crate::components::Component>)
+		-> Option<crate::components::Component>
+{
+	let generic: crate::components::Component =
+			"kernel/generic".parse().unwrap();
+	match !newcomps.contains(kc) && newcomps.contains(&generic) {
+		true  => Some(generic),
+		false => None,
+	}
+}
+
+
+#[cfg(test)]
+mod tests
+{
+	use super::*;
+	use crate::components::Component;
+
+	fn comps(cs: &[&str]) -> HashSet<Component>
+	{ cs.iter().map(|c| c.parse().unwrap()).collect() }
+	fn comp(c: &str) -> Component { c.parse().unwrap() }
+
+	#[test]
+	fn kernel_kind()
+	{
+		let rel = comps(&["kernel/generic", "kernel/generic-dbg", "world/base"]);
+		let g = comp("kernel/generic");
+
+		// GENERIC: distributed, kept regardless of the heuristic
+		assert_eq!(running_kernel_kind(Some(&g), &rel),
+				RunningKernel::Distributed(g.clone()));
+		// Custom config name (doesn't even parse as a component)
+		assert_eq!(running_kernel_kind(None, &rel), RunningKernel::Custom);
+		// No kernel components configured (e.g. Components world)
+		let world = comps(&["world/base"]);
+		assert_eq!(running_kernel_kind(Some(&g), &world),
+				RunningKernel::NoKernels);
+		assert_eq!(running_kernel_kind(None, &world), RunningKernel::NoKernels);
+	}
+
+	#[test]
+	fn replacement()
+	{
+		let dbg = comp("kernel/generic-dbg");
+		let g = comp("kernel/generic");
+
+		// Still shipped: nothing to do
+		let new = comps(&["kernel/generic", "kernel/generic-dbg"]);
+		assert_eq!(replacement_kernel(&dbg, &new), None);
+		assert_eq!(replacement_kernel(&g, &new), None);
+
+		// Dropped from the new release: switch to generic
+		let new = comps(&["kernel/generic", "world/base"]);
+		assert_eq!(replacement_kernel(&dbg, &new), Some(g.clone()));
+
+		// No generic to switch to either: leave it be
+		let new = comps(&["world/base"]);
+		assert_eq!(replacement_kernel(&dbg, &new), None);
 	}
 }
