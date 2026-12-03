@@ -170,8 +170,26 @@ pub(crate) fn load_config(conf: &[u8], clargs: &crate::command::FrArgs)
 	or!(workdir);
 	or!(servername);
 
+	// Normalize the basedir ("/x/", "/x//", "/x/." -> "/x"), so the same
+	// tree always gets the same state dir (it's keyed on the path) and
+	// "is this /" checks are reliable.
+	conf.basedir = normalize_dir(&conf.basedir);
+
 
 	Ok(conf)
+}
+
+
+/// Lexically tidy a dir path: drop trailing slashes, repeated slashes,
+/// and "." components.  Doesn't touch ".." or symlinks (that would need
+/// the filesystem, and could change which dir we mean).
+fn normalize_dir(p: &Path) -> PathBuf
+{
+	let n: PathBuf = p.components().collect();
+	match n.as_os_str().is_empty() {
+		true  => p.to_path_buf(),
+		false => n,
+	}
 }
 
 
@@ -606,6 +624,36 @@ MergeChanges /etc/ /boot/device.hints
 		args.servername = Some(dg.to_string());
 		let conf = load_config(DEFCONF, &args).unwrap();
 		assert_eq!(conf.servername, dg);
+	}
+
+	#[test]
+	fn basedir_normalized()
+	{
+		use std::path::PathBuf;
+		let mut args = make_fake_clargs();
+		for (given, want) in [("/x/y/", "/x/y"), ("/x//y/.", "/x/y"),
+				("/", "/"), ("//", "/"), ("/x/../y", "/x/../y")]
+		{
+			args.basedir = Some(given.into());
+			let conf = load_config(b"", &args).unwrap();
+			assert_eq!(conf.basedir, PathBuf::from(want), "{given}");
+		}
+
+		// From the config file too
+		let conf = load_config(b"BaseDir /a/b/", &make_fake_clargs()).unwrap();
+		assert_eq!(conf.basedir, PathBuf::from("/a/b"));
+	}
+
+	#[test]
+	fn jail_basedir_conflict()
+	{
+		use clap::Parser as _;
+		let r = crate::command::FrArgs::try_parse_from(
+				["frd", "--jail", "j", "--basedir", "/x", "fetch"]);
+		assert!(r.is_err());
+		let r = crate::command::FrArgs::try_parse_from(
+				["frd", "--jail", "j", "fetch"]);
+		assert!(r.is_ok());
 	}
 
 	#[test]

@@ -42,7 +42,7 @@ pub struct FrArgs
 	/// are installed or backed up there, and upgrades don't stop to ask
 	/// for a reboot.  To maintain `/boot` in a tree anyway (e.g. a disk
 	/// image), use `--basedir` instead.
-	#[arg(short, long)]
+	#[arg(short, long, conflicts_with = "basedir")]
 	pub(crate) jail: Option<String>,
 
 	/// How many CPU-bound threads to run in parallel
