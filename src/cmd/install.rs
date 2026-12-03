@@ -141,6 +141,22 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 
 
 
+	// At securelevel > 0 we can't clear or set schg flags, so the install
+	// would die partway through.  Refuse before touching anything (BE
+	// included), as f-u.sh does.  Only matters as root: non-root can't
+	// touch flags anyway, and is handled below.
+	if crate::util::euid() == 0
+	{
+		if let Err(e) = crate::check::securelevel()
+		{
+			match args.dry_run {
+				true  => println!("WARNING: {e}  (dry run, continuing)"),
+				false => bail!(e),
+			}
+		}
+	}
+
+
 	// Handle boot envs if we should
 	'mkbe: {
 		use crate::util::bectl;

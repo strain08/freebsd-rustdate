@@ -60,6 +60,28 @@ pub(crate) fn basedir(conf: &Config) -> Result<(), String>
 
 
 /*
+ * Securelevel.  Above 0, system immutable flags (schg) can't be cleared
+ * or set, so an install would fail partway through.  freebsd-update.sh
+ * refuses up front; so do we.
+ */
+pub(crate) fn securelevel() -> Result<(), String>
+{
+	let lvl = crate::info::kernel::securelevel().map_err(|e| e.to_string())?;
+	securelevel_ok(lvl)
+}
+
+fn securelevel_ok(lvl: i32) -> Result<(), String>
+{
+	match lvl > 0 {
+		true  => Err(format!("Updates cannot be installed when the system \
+				securelevel is greater than zero (it is {lvl}).")),
+		false => Ok(()),
+	}
+}
+
+
+
+/*
  * Packaged base.  freebsd-update.sh refuses to touch a system whose base
  * is managed by pkg(8) ("pkgbase"); overwriting pkg-owned files behind
  * its back leaves the package database lying about the system.  It's
@@ -150,6 +172,16 @@ mod tests
 	{
 		let args = crate::command::FrArgs::default();
 		crate::config::load_config(extra, &args).unwrap()
+	}
+
+	#[test]
+	fn securelevels()
+	{
+		use super::securelevel_ok;
+		assert!(securelevel_ok(-1).is_ok());
+		assert!(securelevel_ok(0).is_ok());
+		assert!(securelevel_ok(1).is_err());
+		assert!(securelevel_ok(3).is_err());
 	}
 
 	#[test]

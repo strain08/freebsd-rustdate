@@ -61,6 +61,24 @@ pub(crate) fn jailed() -> Result<bool, anyhow::Error>
 }
 
 
+/// Current securelevel (kern.securelevel).  Inside a jail, this is the
+/// jail's own securelevel, which is the one that governs us there.
+pub(crate) fn securelevel() -> Result<i32, anyhow::Error>
+{
+	use sysctl::{Ctl, Sysctl as _};
+	use anyhow::anyhow;
+
+	let sctl = "kern.securelevel";
+	let sv = Ctl::new(sctl)
+			.map_err(|e| { anyhow!("sysctl {}: {}", sctl, e) })?
+			.value()
+			.map_err(|e| { anyhow!("{} value: {}", sctl, e) })?;
+	let lvl = sv.as_int()
+			.ok_or_else(|| { anyhow!("{} not int?  {:?}", sctl, sv) })?;
+	Ok(*lvl)
+}
+
+
 // Mungers for the value returned from sysctl
 mod munge {
 	// We want just the dir the bootfile is in, not the bootfile itself.
@@ -144,5 +162,13 @@ mod tests
 		// Mostly this is just testing that jailed() has the right
 		// type in the sysctl...
 		let _ = super::jailed().unwrap();
+	}
+
+	#[test]
+	fn securelevel()
+	{
+		// Type check against the real sysctl; -1..=3 are the valid levels
+		let lvl = super::securelevel().unwrap();
+		assert!((-1..=3).contains(&lvl), "{lvl}");
 	}
 }

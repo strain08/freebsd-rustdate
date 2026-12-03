@@ -35,6 +35,13 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	};
 	let dry = args.dry_run;
 
+	// Same as install: at securelevel > 0 we can't manage schg flags, so
+	// don't start something we can't finish.
+	if !dry && crate::util::euid() == 0
+	{
+		crate::check::securelevel().map_err(anyhow::Error::msg)?;
+	}
+
 
 	// If we're in regex mode, we need to transform the given path(s) to
 	// regexes.  We should probably make sure there are paths anyway,
