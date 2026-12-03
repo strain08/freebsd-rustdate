@@ -147,17 +147,18 @@ fn is_pkgbase(target: &[std::ffi::OsString]) -> bool
  */
 pub(crate) fn version(vers: &crate::info::Version) -> Result<(), String>
 {
-	let rstr = r##"
-Cannot upgrade from a version that is not a release
-(including alpha, beta and release candidates).
-"##;
-	match vers.kernel.reltype.as_ref() {
+	let k = &vers.kernel;
+	match k.reltype.as_ref() {
 		// Common case
 		"RELEASE" => Ok(()),
 		s if s.starts_with("ALPHA") => Ok(()),
 		s if s.starts_with("BETA")  => Ok(()),
 		s if s.starts_with("RC")    => Ok(()),
-		_ => Err(rstr.to_string()),
+		_ => Err(format!("Cannot upgrade from a version that is not a \
+				release (including alpha, beta and release candidates).  \
+				Currently running: {k}.  Upgrade by source, or to a \
+				RELEASE/RELENG version, first; or give --as-version if \
+				the version was misdetected.")),
 	}
 }
 
@@ -172,6 +173,21 @@ mod tests
 	{
 		let args = crate::command::FrArgs::default();
 		crate::config::load_config(extra, &args).unwrap()
+	}
+
+	#[test]
+	fn release_types()
+	{
+		use super::version;
+		let v = |s: &str| crate::info::version::fake(s).unwrap();
+		for ok in ["15.1-RELEASE", "15.1-RELEASE-p8", "15.0-ALPHA2",
+				"15.0-BETA3", "15.0-RC1-p1"]
+		{ assert!(version(&v(ok)).is_ok(), "{ok}"); }
+		for bad in ["15.1-STABLE", "16.0-CURRENT", "15.1-PRERELEASE"]
+		{
+			let e = version(&v(bad)).unwrap_err();
+			assert!(e.contains(bad), "{e}");
+		}
 	}
 
 	#[test]
