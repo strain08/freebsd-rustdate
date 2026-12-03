@@ -30,6 +30,28 @@ pub(crate) fn re_so_file() -> Regex
 
 
 
+/// Install priority of a shared lib: libsys, libc, libthr first (in that
+/// order), then everything else.  Same patterns as f-u.sh's
+/// install_files(): `[^|]*/lib/libX\.so\.[0-9]+`.
+fn shlib_rank(p: &str) -> u8
+{
+	let base = match p.rsplit_once("/lib/") {
+		Some((_, b)) => b,
+		None => return 3,
+	};
+	let is = |name: &str| -> bool {
+		match base.strip_prefix(name).and_then(|r| r.strip_prefix(".so.")) {
+			Some(n) => !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()),
+			None => false,
+		}
+	};
+	if is("libsys") { 0 }
+	else if is("libc") { 1 }
+	else if is("libthr") { 2 }
+	else { 3 }
+}
+
+
 /// Once we have a SplitTypes, install it all.
 pub(crate) fn split(smd: SplitTypes, rtdirs: &RtDirs, basedir: &Path,
 		dry: bool)
@@ -186,6 +208,13 @@ fn do_mdl_installs(hm: &HashMap<PathBuf, MetadataLine>, rtdirs: &RtDirs,
 		{ rest.push(p); }
 	}
 
+	// Within the shared libs, f-u.sh puts libsys, libc, and libthr (in
+	// that order) ahead of everything else: libc depends on libsys
+	// (14 -> 15 upgrades introduce libsys), and everything depends on
+	// libc.  Stable sort, so the rest stays in path order.
+	shlibs.sort_by_key(|p| shlib_rank(
+			&String::from_utf8_lossy(p.as_os_str().as_encoded_bytes())));
+
 
 	// OK, now go through 'em in order
 	let doit = |v| {
@@ -223,4 +252,41 @@ fn do_mdl_installs_inner(paths: &[impl AsRef<Path>], pb: &ProgressBar,
 	}
 
 	Ok(())
+}
+
+
+#[cfg(test)]
+mod tests
+{
+	use super::shlib_rank;
+
+	#[test]
+	fn shlib_ranks()
+	{
+		assert_eq!(shlib_rank("/lib/libsys.so.7"), 0);
+		assert_eq!(shlib_rank("/lib/libc.so.7"), 1);
+		assert_eq!(shlib_rank("/lib/libthr.so.3"), 2);
+		assert_eq!(shlib_rank("/usr/lib/libc.so.7"), 1);
+
+		// Not the core libs
+		assert_eq!(shlib_rank("/lib/libcrypt.so.5"), 3);
+		assert_eq!(shlib_rank("/usr/lib/libc++.so.1"), 3);
+		assert_eq!(shlib_rank("/lib/libc.so"), 3);
+		assert_eq!(shlib_rank("/lib/libc.so.7.debug"), 3);
+		assert_eq!(shlib_rank("/usr/lib32/libc.so.7"), 3);
+	}
+
+	#[test]
+	fn shlib_order()
+	{
+		// Alphabetical (as we get them) puts libc before libsys; ranking
+		// must fix that while leaving the rest in path order.
+		let mut v = vec!["/lib/libalias.so.7", "/lib/libc.so.7",
+				"/lib/libcrypt.so.5", "/lib/libsys.so.7", "/lib/libthr.so.3",
+				"/lib/libz.so.6"];
+		v.sort_by_key(|p| shlib_rank(p));
+		assert_eq!(v, ["/lib/libsys.so.7", "/lib/libc.so.7",
+				"/lib/libthr.so.3", "/lib/libalias.so.7",
+				"/lib/libcrypt.so.5", "/lib/libz.so.6"]);
+	}
 }
