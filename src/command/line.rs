@@ -13,7 +13,7 @@ use std::path::PathBuf;
 #[derive(Debug)]
 #[derive(Parser)]
 #[command(about = "Upgrade your FreeBSD system.  Today.")]
-#[command(version)]
+#[command(version = env!("FRD_VERSION"))]
 pub struct FrArgs
 {
 	#[command(subcommand)]
