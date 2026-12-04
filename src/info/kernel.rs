@@ -37,6 +37,10 @@ mk_sysctl_func!(conf, "kern.ident", String);
 // sysctl hw.machine.
 mk_sysctl_func!(arch, "hw.machine", String);
 
+// The running kernel's release (e.g. "15.1-RELEASE-p8"); what `uname -r`
+// shows.  For a jail, this is the host's kernel, which the jail runs on.
+mk_sysctl_func!(release, "kern.osrelease", String);
+
 /// Are we in a jail?
 ///
 /// Not exactly "kernel" related, but all the sysctl stuff is here
@@ -106,6 +110,12 @@ mod munge {
 
 	// Nothing to do for arch
 	pub(super) fn arch(sv: String) -> Result<String, anyhow::Error>
+	{
+		Ok(sv)
+	}
+
+	// Nor for release
+	pub(super) fn release(sv: String) -> Result<String, anyhow::Error>
 	{
 		Ok(sv)
 	}

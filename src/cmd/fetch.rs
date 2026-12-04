@@ -414,7 +414,7 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 		// from the server's keytag.
 		let mut vers = version.max().clone();
 		vers.patch = server.keytag_patchnum();
-		Manifest::new_fetch(cur, new, vers)
+		Manifest::new_fetch(cur, new, vers, version.max().clone())
 	};
 
 	// Print out a summary.  We don't display the full list like f-u.sh

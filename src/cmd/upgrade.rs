@@ -56,6 +56,18 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	// Show our starting point
 	println!("Currently running {version}.");
 
+	// A jail runs on the host's kernel; don't give it a userland that
+	// kernel can't run.  (A --basedir tree may be meant for some other
+	// machine, so only jails.)
+	if config.jail.is_some() && !upargs.allow_newer_than_host
+	{
+		let host: crate::info::version::AVersion =
+				crate::info::kernel::release()?.parse()
+				.map_err(|e| anyhow::anyhow!("Can't parse the host kernel's release: {e}"))?;
+		crate::check::jail_target(&upargs.release, &host)
+				.map_err(anyhow::Error::msg)?;
+	}
+
 	// As f-u.sh's upgrade_check_params(): these are allowed, but bad
 	// ideas across releases.
 	if !config.allow_add
@@ -896,7 +908,8 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 		// the server keytag.
 		let mut vers = upargs.release.clone();
 		vers.patch = server.keytag_patchnum();
-		Manifest::new_upgrade(cur, new, vers, merges_clean, merges_conflict)
+		Manifest::new_upgrade(cur, new, vers, version.max().clone(),
+				merges_clean, merges_conflict)
 	};
 
 

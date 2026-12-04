@@ -71,6 +71,11 @@ pub(crate) struct ManiFetch
 
 	/// What we think the new version will be.
 	vers: AVersion,
+
+	/// The version we started from, when this was planned.  (Missing in
+	/// state saved by older versions.)
+	#[serde(default)]
+	from: Option<AVersion>,
 }
 
 
@@ -103,6 +108,11 @@ pub(crate) struct ManiUpgrade
 
 	/// What we think the new version will be.
 	vers: AVersion,
+
+	/// The version we started from, when this was planned.  (Missing in
+	/// state saved by older versions.)
+	#[serde(default)]
+	from: Option<AVersion>,
 
 	/// Info about files that were successfully merged; this means the
 	/// 'new' entries above aren't the pristine upstream new, but a merge
@@ -163,10 +173,12 @@ impl Manifest
 {
 	/// Create the manifest from current state and upgrade aspiration
 	/// (from fetch command).
-	pub(crate) fn new_fetch(cur: Metadata, new: Metadata, vers: AVersion)
+	pub(crate) fn new_fetch(cur: Metadata, new: Metadata, vers: AVersion,
+			from: AVersion)
 			-> Self
 	{
-		let mf = ManiFetch { cur, new, vers };
+		let from = Some(from);
+		let mf = ManiFetch { cur, new, vers, from };
 		Self::Fetch(mf)
 	}
 
@@ -174,6 +186,7 @@ impl Manifest
 	/// Create the manifest from current state and upgrade aspiration
 	/// (from upgrade command).
 	pub(crate) fn new_upgrade(cur: Metadata, new: Metadata, vers: AVersion,
+			from: AVersion,
 			merge_clean: HashMap<PathBuf, merge::Clean>,
 			merge_conflict: HashMap<PathBuf, merge::Conflict>
 			)
@@ -181,8 +194,9 @@ impl Manifest
 	{
 		let kernel = false;
 		let world = false;
+		let from = Some(from);
 		let mu = ManiUpgrade { kernel, world,
-				cur, new, vers, merge_clean, merge_conflict };
+				cur, new, vers, from, merge_clean, merge_conflict };
 		Self::Upgrade(mu)
 	}
 
@@ -245,6 +259,24 @@ impl Manifest
 		match self {
 			Self::Fetch(f)   => &f.vers,
 			Self::Upgrade(u) => &u.vers,
+		}
+	}
+
+	/// The version this was planned from, for "from X to Y" messages.
+	///
+	/// Not simply what's running now: partway through an upgrade the
+	/// world is already the new one.  State saved by older versions
+	/// didn't record it; for those, fall back to `cur`, the running
+	/// version, which is right until the first install step.
+	pub(crate) fn from_version(&self, cur: &crate::info::Version) -> String
+	{
+		let from = match self {
+			Self::Fetch(f)   => &f.from,
+			Self::Upgrade(u) => &u.from,
+		};
+		match from {
+			Some(v) => v.to_string(),
+			None    => cur.to_string(),
 		}
 	}
 
@@ -395,4 +427,48 @@ pub(crate) fn save_to_dir(dir: &std::path::Path, state: &State)
 
 	// Alright then
 	Ok(())
+}
+
+
+
+#[cfg(test)]
+mod tests
+{
+	use super::Manifest;
+	use crate::metadata::Metadata;
+
+	fn vers(s: &str) -> crate::info::Version
+	{ crate::info::version::fake(s).unwrap() }
+
+	#[test]
+	fn from_version_recorded()
+	{
+		let up = |s: &str| s.parse().unwrap();
+		let m = Manifest::new_upgrade(Metadata::default(), Metadata::default(),
+				up("15.1-RELEASE-p8"), up("14.3-RELEASE-p5"),
+				Default::default(), Default::default());
+
+		// Partway through, the system already reports the new version;
+		// the message must still say where we came from.
+		assert_eq!(m.from_version(&vers("15.1-RELEASE-p8")), "14.3-RELEASE-p5");
+
+		// And it survives a save/load
+		let js = serde_json::to_string(&m).unwrap();
+		let m2: Manifest = serde_json::from_str(&js).unwrap();
+		assert_eq!(m2.from_version(&vers("15.1-RELEASE-p8")), "14.3-RELEASE-p5");
+	}
+
+	#[test]
+	fn from_version_old_state()
+	{
+		// State saved before 'from' existed still loads, and falls back
+		// to the running version.
+		let up = |s: &str| s.parse().unwrap();
+		let m = Manifest::new_fetch(Metadata::default(), Metadata::default(),
+				up("15.1-RELEASE-p8"), up("15.1-RELEASE-p6"));
+		let mut js: serde_json::Value = serde_json::to_value(&m).unwrap();
+		js["Fetch"].as_object_mut().unwrap().remove("from").unwrap();
+		let old: Manifest = serde_json::from_value(js).unwrap();
+		assert_eq!(old.from_version(&vers("15.1-RELEASE-p6")), "15.1-RELEASE-p6");
+	}
 }

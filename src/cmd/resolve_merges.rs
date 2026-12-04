@@ -46,7 +46,8 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 
 	// Summaryize
 	let upvers = manifest.version();
-	println!("Pending upgrade from {version} to {upvers}");
+	let from = manifest.from_version(&version);
+	println!("Pending upgrade from {from} to {upvers}");
 
 	use crate::state::Manifest;
 	let mup = match manifest {

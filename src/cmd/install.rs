@@ -70,8 +70,9 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 
 	// OK, say what we're doing
 	let upvers = manifest.version();
+	let from = manifest.from_version(&version);
 	let mt = manifest.mtype();
-	println!("Installing pending {mt} from {version} to {upvers}");
+	println!("Installing pending {mt} from {from} to {upvers}");
 
 
 	// Do a quick check; if there are conflicted merges, we're not ready

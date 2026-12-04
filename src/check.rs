@@ -163,10 +163,58 @@ pub(crate) fn version(vers: &crate::info::Version) -> Result<(), String>
 }
 
 
+
+/// A jail runs on the host's kernel, so its userland can't be newer
+/// than that kernel: syscalls and ABI it needs won't be there, and the
+/// jail breaks.  Refuse an upgrade of a jail to a release (major.minor)
+/// newer than the host kernel's.  Releases we can't parse as N.N aren't
+/// refused; there's nothing sensible to compare.
+pub(crate) fn jail_target(target: &crate::info::version::AVersion,
+		host: &crate::info::version::AVersion) -> Result<(), String>
+{
+	let num = |r: &str| -> Option<(u32, u32)> {
+		let (ma, mi) = r.split_once('.')?;
+		Some((ma.parse().ok()?, mi.parse().ok()?))
+	};
+	match (num(&target.release), num(&host.release)) {
+		(Some(t), Some(h)) if t > h => Err(format!("Refusing to upgrade a \
+				jail to {target}: the host runs {host}, and a jail can't \
+				run a userland newer than the host's kernel.  Upgrade the \
+				host first, or give --allow-newer-than-host if this tree \
+				won't run on this host.")),
+		_ => Ok(()),
+	}
+}
+
 #[cfg(test)]
 mod tests
 {
 	use super::pkg_target_args;
+
+	#[test]
+	fn jail_target()
+	{
+		let v = |s: &str| s.parse::<crate::info::version::AVersion>().unwrap();
+		let host = v("15.1-RELEASE-p8");
+
+		// Same or older release: fine, whatever the patch levels
+		assert!(super::jail_target(&v("15.1-RELEASE"), &host).is_ok());
+		assert!(super::jail_target(&v("15.0-RELEASE"), &host).is_ok());
+		assert!(super::jail_target(&v("14.3-RELEASE"), &host).is_ok());
+
+		// Newer minor or major: refused, saying why
+		let e = super::jail_target(&v("15.2-RELEASE"), &host).unwrap_err();
+		assert!(e.contains("15.1-RELEASE-p8") && e.contains("--allow-newer-than-host"), "{e}");
+		assert!(e.contains("upgrade a jail to 15.2-RELEASE") && !e.contains('\t'), "{e}");
+		assert!(super::jail_target(&v("16.0-RELEASE"), &host).is_err());
+
+		// Numeric, not string, comparison
+		assert!(super::jail_target(&v("15.10-RELEASE"), &host).is_err());
+		assert!(super::jail_target(&v("9.3-RELEASE"), &host).is_ok());
+
+		// Unparseable: not refused
+		assert!(super::jail_target(&v("x-RELEASE"), &host).is_ok());
+	}
 	use std::ffi::OsString;
 
 	fn conf(extra: &[u8]) -> crate::config::Config

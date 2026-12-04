@@ -347,6 +347,14 @@ pub(crate) struct FrCmdUpgrade
 	/// Release to upgrade to (e.g., 13.2-RELEASE)
 	#[arg(short, long)]
 	pub(crate) release: crate::info::version::AVersion,
+
+	/// With --jail, allow a release newer than the host's running kernel.
+	///
+	/// A jail runs on the host's kernel and can't run a newer userland,
+	/// so this is refused by default.  Only for a tree that won't run on
+	/// this host as it is (e.g. you'll upgrade the host next).
+	#[arg(long)]
+	pub(crate) allow_newer_than_host: bool,
 }
 
 /// Install args

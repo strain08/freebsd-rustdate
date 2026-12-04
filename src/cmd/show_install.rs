@@ -56,14 +56,15 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 
 	// Say what we want to do
 	let upvers = manifest.version();
+	let from = manifest.from_version(&version);
 	let mt = manifest.mtype();
 	if isverb("any")
 	{
-		println!("Changes for pending {mt} from {version} to {upvers}:");
+		println!("Changes for pending {mt} from {from} to {upvers}:");
 	}
 	else
 	{
-		println!("Summary of pending {mt} from {version} to {upvers}");
+		println!("Summary of pending {mt} from {from} to {upvers}");
 		println!("    (use `{cmdname} show-install -v` to show full details)");
 	}
 
