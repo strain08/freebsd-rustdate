@@ -262,198 +262,149 @@ fn apply_jail_defaults(conf: &mut Config)
 // }
 
 
-/// Parse out a string of the config
+/// Parse out a string of the config.
+///
+/// This follows freebsd-update's rules: anything after a `#` is a
+/// comment; each line is whitespace-split (spaces or tabs, any number)
+/// into a parameter name and its values; unknown parameters, invalid
+/// values, and a single-valued parameter given twice are errors, reported
+/// with the line they're on.
 fn load(conf: &[u8]) -> Result<Config, ConfigErr>
 {
 	let mut config = Config::default();
+	let mut seen: HashSet<Vec<u8>> = HashSet::new();
 
-	for inline in conf.split(|c| *c == b'\n')
+	for (lidx, inline) in conf.split(|c| *c == b'\n').enumerate()
 	{
 		// Discard any parts past a comment
-		let line = match inline.splitn(2, |c| *c == b'#').next() {
-			Some(l) => l,
+		let line = inline.split(|c| *c == b'#').next().unwrap_or(&[]);
+
+		let words: Vec<&[u8]> = line.split(|c| c.is_ascii_whitespace())
+				.filter(|w| !w.is_empty()).collect();
+		let (par, vals) = match words.split_first() {
+			Some((p, v)) => (*p, v),
 			None => continue,
 		};
 
-		// Split out into [param, value]; lines not matching that aren't
-		// useful config.
-		let [par, val] = {
-			let mut it = line.splitn(2, |c| *c == b' ');
-			let par = it.next();
-			let val = it.next();
-			match (par, val) {
-				(Some(p), Some(v)) => [p, v],
-				(_, _) => continue,
-			}
-		};
-
-		// Some of the [u8] -> X conversions we use
-		let stringify = |bytes, ewhat| -> Result<String, ConfigErr> {
-			Ok(std::str::from_utf8(bytes).map_err(|e| {
-				ConfigErr::Syntax(format!("Error parsing {ewhat}: {e}"))
-			})?.into())
-		};
-		let pathify = |bytes: &[u8]| -> PathBuf {
-			let pvec = bytes.to_vec();
-			use std::os::unix::ffi::OsStringExt;
-			let pstr = OsString::from_vec(pvec);
-			let npath = PathBuf::from(pstr);
-			npath
-		};
-		let regexify = |bytes: &[u8], ewhat| -> Result<Regex, ConfigErr> {
-			// Regex reallys wants str, so we convert.  Also, this is
-			// only used for IgnorePaths, which is documented as being
-			// anchored to start.
-			let str = std::str::from_utf8(bytes).map_err(|e| {
-				ConfigErr::Syntax(format!("Error stringifying {ewhat}: {e}"))
-			})?;
-			let str = format!("^{str}");
-			let re = Regex::new(&str).map_err(|e| {
-				ConfigErr::Syntax(format!("Error building regex from {ewhat}: {e}"))
-			})?;
-			Ok(re)
-		};
-		let boolify = |bytes: &[u8]| -> Option<bool> {
-			// sh script allows [Yy][Ee][Ss] etc.  I don't wanna bother
-			// unless I must
-			Some(match bytes {
-				b"yes" => true,
-				b"no"  => false,
-				_      => None?,
-			})
-		};
-
-		// Now let's see what params and vals we're messing with
-		match par
+		if let Err(e) = load_param(&mut config, &mut seen, par, vals)
 		{
-			b"KeyPrint" => config.keyprint = stringify(val, "KeyPrint")?,
-			b"ServerName" => config.servername = stringify(val, "ServerName")?,
-			b"Components" => {
-				for comp in val.split(|c| *c == b' ')
-				{
-					if comp.len() == 0 { continue }
-					let cstr = stringify(comp, "Component")?;
-					let comp: Component = cstr.parse()
-							.map_err(|e| ConfigErr::Syntax(e))?;
-					config.components.insert(comp);
-				}
-			},
-			b"IgnorePaths" => {
-				for path in val.split(|c| *c == b' ')
-				{
-					if path.len() == 0 { continue }
-					// x-ref note in regexify()
-					config.ignore_paths.push(regexify(path, "IgnorePaths")?);
-				}
-			},
-			b"IDSIgnorePaths" => {
-				for path in val.split(|c| *c == b' ')
-				{
-					if path.len() == 0 { continue }
-					// x-ref note in regexify()
-					config.ids_ignore_paths.push(regexify(path, "IgnorePaths")?);
-				}
-			},
-			b"UpdateIfUnmodified" => {
-				for path in val.split(|c| *c == b' ')
-				{
-					if path.len() == 0 { continue }
-					// x-ref note in regexify()
-					config.update_if_unmodified.push(
-							regexify(path, "UpdateIfUnmodified")?);
-				}
-			},
-			b"MergeChanges" => {
-				for path in val.split(|c| *c == b' ')
-				{
-					if path.len() == 0 { continue }
-					config.merge_changes.push(regexify(path, "MergeChanges")?);
-				}
-			},
-			b"BaseDir" => {
-				if val.len() == 0 { continue }
-				config.basedir = pathify(val);
-			},
-			b"WorkDir" => {
-				if val.len() == 0 { continue }
-				config.workdir = pathify(val);
-			},
-			b"CreateBootEnv" => {
-				config.create_boot_env = boolify(val).ok_or_else(|| {
-					ConfigErr::Syntax(format!("Bad CreateBootEnv value {}",
-						String::from_utf8_lossy(val)))
-				})?;
-			},
-			b"BootEnvRoot" => {
-				if val.len() == 0 { continue }
-				eprintln!("BootEnvRoot doesn't do anything...");
-				config.boot_env_root = Some(stringify(val, "BootEnvRoot")?);
-			},
-			b"KeepModifiedMetadata" => {
-				config.keep_modified_metadata  = boolify(val).ok_or_else(|| {
-					ConfigErr::Syntax(format!("Bad KeepModifiedMetadata value {}",
-						String::from_utf8_lossy(val)))
-				})?;
-			},
-			b"MailTo" => {
-				config.mailto = Some(stringify(val, "MailTo")?)
-			},
-
-			b"AllowAdd" => {
-				config.allow_add = boolify(val).ok_or_else(|| {
-					ConfigErr::Syntax(format!("Bad AllowAdd value {}",
-						String::from_utf8_lossy(val)))
-				})?;
-			},
-			b"AllowDelete" => {
-				config.allow_delete = boolify(val).ok_or_else(|| {
-					ConfigErr::Syntax(format!("Bad AllowDelete value {}",
-						String::from_utf8_lossy(val)))
-				})?;
-			},
-			b"StrictComponents" => {
-				config.strict_components = boolify(val).ok_or_else(|| {
-					ConfigErr::Syntax(format!("Bad StrictComponents value {}",
-						String::from_utf8_lossy(val)))
-				})?;
-			},
-			b"BackupKernel" => {
-				config.backup_kernel = boolify(val).ok_or_else(|| {
-					ConfigErr::Syntax(format!("Bad BackupKernel value {}",
-						String::from_utf8_lossy(val)))
-				})?;
-			},
-			b"BackupKernelSymbolFiles" => {
-				config.backup_kernel_symbol_files = boolify(val).ok_or_else(|| {
-					ConfigErr::Syntax(format!("Bad BackupKernelSymbolFiles value {}",
-						String::from_utf8_lossy(val)))
-				})?;
-			},
-			b"BackupKernelDir" => {
-				let d = stringify(val, "BackupKernelDir")?;
-				config.backup_kernel_dir = check_backup_kernel_dir(&d)
-						.map_err(ConfigErr::Syntax)?.into();
-			},
-			b"VerboseLevel" => {
-				config.verbose_level = match val {
-					b"debug"   => VerboseLevel::Debug,
-					b"nostats" => VerboseLevel::NoStats,
-					b"stats"   => VerboseLevel::Stats,
-					_ => return Err(ConfigErr::Syntax(format!(
-							"VerboseLevel must be debug, nostats, or stats, not {}",
-							String::from_utf8_lossy(val)))),
-				};
-			},
-
-			_ => continue,
-		};
+			let lno = lidx + 1;
+			let ltxt = String::from_utf8_lossy(inline);
+			return Err(ConfigErr::Syntax(format!("line {lno}: {e}\n\
+					==> {}", ltxt.trim_end())));
+		}
 	}
-
 
 	Ok(config)
 }
 
 
+/// Apply one config line's parameter and values.
+fn load_param(config: &mut Config, seen: &mut HashSet<Vec<u8>>,
+		par: &[u8], vals: &[&[u8]]) -> Result<(), String>
+{
+	let pname = String::from_utf8_lossy(par).into_owned();
+
+	// Some of the [u8] -> X conversions we use
+	let stringify = |bytes: &[u8]| -> Result<String, String> {
+		Ok(std::str::from_utf8(bytes)
+				.map_err(|e| format!("{pname}: not UTF-8: {e}"))?.into())
+	};
+	let pathify = |bytes: &[u8]| -> PathBuf {
+		use std::os::unix::ffi::OsStringExt;
+		PathBuf::from(OsString::from_vec(bytes.to_vec()))
+	};
+	let regexify = |bytes: &[u8]| -> Result<Regex, String> {
+		// Regex reallys wants str, so we convert.  These are all
+		// documented as being anchored to start.
+		let s = stringify(bytes)?;
+		Regex::new(&format!("^{s}"))
+				.map_err(|e| format!("{pname}: bad pattern '{s}': {e}"))
+	};
+	// freebsd-update takes [Yy][Ee][Ss] / [Nn][Oo]
+	let boolify = |bytes: Option<&&[u8]>| -> Result<bool, String> {
+		match bytes.map(|b| b.to_ascii_lowercase()).as_deref() {
+			Some(b"yes") => Ok(true),
+			Some(b"no")  => Ok(false),
+			_ => Err(format!("{pname} must be yes or no")),
+		}
+	};
+
+	// Parameters that take a list accumulate over repeated lines; the
+	// rest may only be given once, as in freebsd-update.
+	let listy = matches!(par, b"Components" | b"IgnorePaths"
+			| b"IDSIgnorePaths" | b"UpdateIfUnmodified" | b"MergeChanges");
+	if !listy && !seen.insert(par.to_vec())
+	{
+		return Err(format!("{pname} given more than once"));
+	}
+
+	// Single values take the first word; like freebsd-update, any more
+	// are ignored.
+	let first = vals.first();
+
+	match par
+	{
+		b"KeyPrint" => config.keyprint = stringify(first.copied().unwrap_or(b""))?,
+		b"ServerName" => config.servername = stringify(first.copied().unwrap_or(b""))?,
+		b"MailTo" => if let Some(v) = first { config.mailto = Some(stringify(v)?) },
+		b"BaseDir" => if let Some(v) = first { config.basedir = pathify(v) },
+		b"WorkDir" => if let Some(v) = first { config.workdir = pathify(v) },
+
+		b"Components" => {
+			for comp in vals
+			{
+				let comp: Component = stringify(comp)?.parse()?;
+				config.components.insert(comp);
+			}
+		},
+		b"IgnorePaths" => for p in vals { config.ignore_paths.push(regexify(p)?) },
+		b"IDSIgnorePaths" => for p in vals { config.ids_ignore_paths.push(regexify(p)?) },
+		b"UpdateIfUnmodified" => for p in vals { config.update_if_unmodified.push(regexify(p)?) },
+		b"MergeChanges" => for p in vals { config.merge_changes.push(regexify(p)?) },
+
+		b"AllowAdd" => config.allow_add = boolify(first)?,
+		b"AllowDelete" => config.allow_delete = boolify(first)?,
+		b"KeepModifiedMetadata" => config.keep_modified_metadata = boolify(first)?,
+		b"StrictComponents" => config.strict_components = boolify(first)?,
+		b"CreateBootEnv" => config.create_boot_env = boolify(first)?,
+		b"BackupKernel" => config.backup_kernel = boolify(first)?,
+		b"BackupKernelSymbolFiles" => config.backup_kernel_symbol_files = boolify(first)?,
+
+		b"BackupKernelDir" => {
+			let d = stringify(first.copied().unwrap_or(b""))?;
+			config.backup_kernel_dir = check_backup_kernel_dir(&d)?.into();
+		},
+
+		b"VerboseLevel" => {
+			config.verbose_level = match first.map(|b| b.to_ascii_lowercase()).as_deref() {
+				Some(b"debug")   => VerboseLevel::Debug,
+				Some(b"nostats") => VerboseLevel::NoStats,
+				Some(b"stats")   => VerboseLevel::Stats,
+				_ => return Err(format!("{pname} must be debug, nostats, or stats")),
+			};
+		},
+
+		// rustdate-only; kept as before.
+		b"BootEnvRoot" => if let Some(v) = first {
+			eprintln!("BootEnvRoot doesn't do anything...");
+			config.boot_env_root = Some(stringify(v)?);
+		},
+
+		// freebsd-update accepts these in the config file too; we only
+		// take them on the command line.
+		b"TargetRelease" => return Err("TargetRelease isn't supported in the \
+				config file; use `upgrade -r`".into()),
+		b"SourceRelease" => return Err("SourceRelease isn't supported in the \
+				config file; use --as-version".into()),
+		b"TargetJail" => return Err("TargetJail isn't supported in the \
+				config file; use --jail".into()),
+
+		_ => return Err(format!("unknown parameter {pname}")),
+	};
+
+	Ok(())
+}
 
 
 /// freebsd-update's BackupKernelDir checks: non-empty, absolute, and not
@@ -771,10 +722,47 @@ MergeChanges /etc/ /boot/device.hints
 		let conf = load(b"").unwrap();
 		assert!(conf.allow_add && conf.allow_delete);
 
-		let conf = load(b"AllowAdd no
-AllowDelete no").unwrap();
+		let conf = load(b"AllowAdd no\nAllowDelete NO").unwrap();
 		assert!(!conf.allow_add);
 		assert!(!conf.allow_delete);
+	}
+
+	#[test]
+	fn whitespace_and_case()
+	{
+		// Tabs and runs of spaces separate words; yes/no any case
+		let conf = load(b"WorkDir\t \t/foo/bar  \n\
+				Components\tsrc   world\n\
+				KeepModifiedMetadata NO\n\
+				StrictComponents Yes\n\
+				CreateBootEnv\tno # trailing comment").unwrap();
+		assert_eq!(conf.workdir, std::ffi::OsStr::new("/foo/bar"));
+		assert_eq!(conf.components.len(), 2);
+		assert!(!conf.keep_modified_metadata);
+		assert!(conf.strict_components);
+		assert!(!conf.create_boot_env);
+	}
+
+	#[test]
+	fn bad_lines_are_errors()
+	{
+		// Unknown parameter, with its line number
+		let e = load(b"KeyPrint abc\n\nNoSuchThing yes").unwrap_err().to_string();
+		assert!(e.contains("line 3") && e.contains("NoSuchThing"), "{e}");
+
+		// Bad boolean / verbose level
+		assert!(load(b"AllowAdd maybe").is_err());
+		assert!(load(b"KeepModifiedMetadata").is_err());
+		assert!(load(b"VerboseLevel loud").is_err());
+
+		// Single-valued given twice; lists accumulate fine
+		assert!(load(b"WorkDir /a\nWorkDir /b").is_err());
+		let conf = load(b"IgnorePaths /a\nIgnorePaths /b /c").unwrap();
+		assert_eq!(conf.ignore_paths.len(), 3);
+
+		// freebsd-update-only knobs get a pointer to our equivalent
+		let e = load(b"TargetRelease 15.1-RELEASE").unwrap_err().to_string();
+		assert!(e.contains("upgrade -r"), "{e}");
 	}
 
 	#[test]
@@ -782,9 +770,8 @@ AllowDelete no").unwrap();
 	{
 		use super::VerboseLevel as V;
 		assert_eq!(load(b"").unwrap().verbose_level, V::Stats);
-		assert_eq!(load(b"VerboseLevel nostats").unwrap().verbose_level, V::NoStats);
+		assert_eq!(load(b"VerboseLevel NoStats").unwrap().verbose_level, V::NoStats);
 		assert_eq!(load(b"VerboseLevel debug").unwrap().verbose_level, V::Debug);
-		assert!(load(b"VerboseLevel loud").is_err());
 	}
 
 	#[test]
