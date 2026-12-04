@@ -58,7 +58,9 @@ pub struct Config
 	#[derivative(Default(value="\"/var/db/freebsd-update\".into()"))]
 	workdir: PathBuf,
 
-	/// Create a new boot environment when installing patches
+	/// Create a new boot environment when installing patches.  For a jail
+	/// or `--basedir` tree that's the root of its own ZFS dataset, take a
+	/// ZFS snapshot of it instead.
 	#[derivative(Default(value="true"))]
 	pub(crate) create_boot_env: bool,
 

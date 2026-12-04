@@ -188,6 +188,48 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	}
 
 
+	// A jail or --basedir tree gets no boot environment.  If it's the
+	// root of its own ZFS dataset, snapshot it instead, so there's a way
+	// back (we have no `rollback`).  Governed by CreateBootEnv too: both
+	// are "keep a copy of the system before changing it".
+	let tree_snap = 'mksnap: {
+		use crate::util::zfs;
+
+		if !config.create_boot_env { break 'mksnap None; }
+		// / is the host; that's the BE's job above.
+		if config.basedir() == Path::new("/") { break 'mksnap None; }
+		// Only root can snapshot, and from inside a jail we'd only be
+		// able to for delegated datasets; leave that alone.
+		if crate::util::euid() != 0 { break 'mksnap None; }
+		if crate::info::kernel::jailed()? { break 'mksnap None; }
+
+		let bd = config.basedir().display();
+		let Some(ds) = zfs::dataset_at(config.basedir())? else {
+			println!("{bd} isn't the root of a ZFS dataset; not \
+					snapshotting it.");
+			break 'mksnap None;
+		};
+
+		let ts = chrono::Local::now().format("%Y-%m-%d_%H%M%S").to_string();
+		let snap = zfs::snap_name(&version.to_string(), &ts);
+		if args.dry_run
+		{
+			println!("Would create ZFS snapshot {ds}@{snap}  (dry run)");
+			break 'mksnap None;
+		}
+
+		print!("Creating ZFS snapshot of {bd}: {ds}@{snap}...  ");
+		stdout().flush()?;
+		zfs::snapshot(&ds, &snap)?;
+		println!("Done.");
+
+		// Only needed for the message at the end; don't fail the install
+		// over it.
+		let kids = zfs::children(&ds).unwrap_or_default();
+		Some((ds, snap, kids))
+	};
+
+
 
 	// Find any files we might touch that have the schg flag, and unset
 	// it from 'em.
@@ -264,13 +306,33 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	 */
 	println!("Beginning install.\n");
 	let iret = match manifest {
-		Manifest::Fetch(_)   => fetch(&args, &rtdirs, &config, manifest)?,
+		Manifest::Fetch(_)   => fetch(&args, &rtdirs, &config, manifest),
 		Manifest::Upgrade(_) => upgrade(&args, &rtdirs, &config, manifest,
-				&cmdname)?,
+				&cmdname),
 	};
 
-
-	// XXX f-u.sh has rollback, I'm not doing that right now...
+	// XXX f-u.sh has rollback, I'm not doing that right now...  For a
+	// tree we snapshotted, say how to get back to it, whether the
+	// install worked or not (if it didn't, that's when you'll want it).
+	if let Some((ds, snap, kids)) = &tree_snap
+	{
+		let stop = match &config.jail {
+			Some(j) => format!("stop the jail ({}), then ", j.name),
+			None    => String::new(),
+		};
+		println!("\nTo undo this install, {stop}run:\n\
+				\x20   zfs rollback {ds}@{snap}\n\
+				(add -r if newer snapshots of {ds} exist; that destroys \
+				them).");
+		if !kids.is_empty()
+		{
+			println!("Datasets under it were snapshotted too, as @{snap}; \
+					roll back only those holding system files, not data \
+					you want to keep:");
+			for k in kids { println!("    {k}"); }
+		}
+	}
+	let iret = iret?;
 
 
 	// Depending on the result, do the appropriate thing before

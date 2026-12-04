@@ -42,6 +42,11 @@ pub struct FrArgs
 	/// are installed or backed up there, and upgrades don't stop to ask
 	/// for a reboot.  To maintain `/boot` in a tree anyway (e.g. a disk
 	/// image), use `--basedir` instead.
+	///
+	/// If the jail's root is its own ZFS dataset, `install` snapshots it
+	/// (recursively) first, in place of the host's boot environment, and
+	/// says how to `zfs rollback` to it.  `CreateBootEnv no` turns that
+	/// off.  The same applies to a `--basedir` tree.
 	#[arg(short, long, conflicts_with = "basedir")]
 	pub(crate) jail: Option<String>,
 

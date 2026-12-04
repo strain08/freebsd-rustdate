@@ -15,6 +15,9 @@ pub(crate) mod bectl;
 /// Jails
 pub(crate) mod jail;
 
+/// ZFS snapshots of jails and other trees
+pub(crate) mod zfs;
+
 /// Filesystem stuff (mostly flags related)
 mod fs;
 pub(crate) use fs::{lchflags, unschg_file};
