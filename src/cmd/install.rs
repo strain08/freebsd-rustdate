@@ -237,9 +237,12 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	// Strictly, this does too much since e.g. on the multi-step Upgrade
 	// side, we'd only _really_ want to unschg the files we're going to
 	// deal with on this step, but, well, f-u.sh doesn't try that hard,
-	// so neither will we.
+	// so neither will we.  Unlike f-u.sh, we note what we cleared, and
+	// put it back afterwards on whatever this step didn't replace (see
+	// restore_flags()).
 	//
 	// f-u.sh install_unschg()
+	let mut cleared: Vec<ClearedFlags> = Vec::new();
 	let cnlen = cn_paths.len();
 	println!("Checking file flags ({cnlen} path{} to scan)", plural(cnlen));
 	let schgs = {
@@ -281,6 +284,7 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 			{
 				use crate::util::unschg_file;
 				let fpath = path_join(config.basedir(), &f.0);
+				cleared.push(ClearedFlags::record(fpath.clone(), f.1)?);
 				unschg_file(&fpath, f.1)?;
 			}
 			println!("Done.");
@@ -311,6 +315,23 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 				&cmdname),
 	};
 
+	// Put schg back on what this step left in place; also if it failed
+	// partway, so a failed install doesn't leave flags cleared either.
+	// (Empty on a dry run: we don't clear anything then.)
+	let restored = match cleared.is_empty() {
+		true  => Ok(0),
+		false => {
+			print!("Restoring flags on files this step didn't replace...  ");
+			stdout().flush()?;
+			let r = restore_flags(&cleared);
+			match &r {
+				Ok(n) => println!("{n} restored."),
+				Err(e) => println!("failed: {e}"),
+			}
+			r
+		},
+	};
+
 	// XXX f-u.sh has rollback, I'm not doing that right now...  For a
 	// tree we snapshotted, say how to get back to it, whether the
 	// install worked or not (if it didn't, that's when you'll want it).
@@ -333,6 +354,7 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 		}
 	}
 	let iret = iret?;
+	restored?;
 
 
 	// Depending on the result, do the appropriate thing before
@@ -771,4 +793,110 @@ fn post_world(basedir: &Path) -> Result<(), anyhow::Error>
 
 	// Guess that's it...
 	Ok(())
+}
+
+
+
+/// A file whose schg we cleared before installing: where, what its flags
+/// were, and which file (inode) it was.
+#[derive(Debug)]
+struct ClearedFlags
+{
+	path:  PathBuf,
+	flags: u32,
+	dev:   u64,
+	ino:   u64,
+	/// st_gen, so a new file that reuses the inode number isn't taken
+	/// for the old one.
+	gen:   u64,
+}
+
+impl ClearedFlags
+{
+	/// Note down a file's current flags and identity, before clearing.
+	fn record(path: PathBuf, flags: u32) -> Result<Self, anyhow::Error>
+	{
+		let (st, raw) = crate::util::lstat(&path)?;
+		Ok(Self { path, flags, dev: st.dev, ino: st.ino, gen: raw.st_gen as u64 })
+	}
+}
+
+
+/// After an install step, put the flags back on files we cleared them
+/// from but which the step didn't replace or remove.
+///
+/// We clear schg on every path of the whole update before each step,
+/// like f-u.sh, but a step only sets flags on what it installs.  So
+/// without this, a file the step leaves alone keeps its schg cleared for
+/// good: e.g. the last step of an upgrade only removes old shared libs,
+/// and libc, init, su etc. lose their schg.  (f-u.sh has that bug too.)
+///
+/// A file that's still the same inode (and generation) is one we didn't touch; one that's
+/// gone or a different inode was removed or replaced, and replacements
+/// already got their flags from the new metadata.  Returns how many were
+/// restored.
+fn restore_flags(cleared: &[ClearedFlags]) -> Result<usize, anyhow::Error>
+{
+	let mut n = 0;
+	for c in cleared
+	{
+		let (st, raw) = match crate::util::lstat(&c.path) {
+			Ok(s) => s,
+			Err(crate::util::LstatErr::Nonexistent(_)) => continue,
+			Err(e) => return Err(e)?,
+		};
+		let same = st.dev == c.dev && st.ino == c.ino
+				&& raw.st_gen as u64 == c.gen;
+		if !same || st.flags == c.flags
+		{ continue; }
+
+		crate::util::lchflags(&c.path, c.flags.into())?;
+		n += 1;
+	}
+	Ok(n)
+}
+
+
+
+#[cfg(test)]
+mod tests
+{
+	use super::{ClearedFlags, restore_flags};
+
+	fn flags(p: &std::path::Path) -> u32
+	{ crate::util::lstat(p).unwrap().0.flags }
+
+	#[test]
+	fn restore_only_untouched()
+	{
+		// nodump stands in for schg: any owner can set and clear it.
+		let nodump = libc::UF_NODUMP as u32;
+		let td = tempfile::tempdir().unwrap();
+		let (kept, replaced, removed) = (td.path().join("kept"),
+				td.path().join("replaced"), td.path().join("removed"));
+
+		let mut cleared = Vec::new();
+		for p in [&kept, &replaced, &removed]
+		{
+			std::fs::write(p, b"old").unwrap();
+			crate::util::lchflags(p, nodump.into()).unwrap();
+			cleared.push(ClearedFlags::record(p.clone(), flags(p)).unwrap());
+			crate::util::lchflags(p, 0).unwrap();
+		}
+
+		// The "install": replace one (new inode, as installs do), remove
+		// one, leave one.
+		let tmp = td.path().join("new");
+		std::fs::write(&tmp, b"new").unwrap();
+		std::fs::rename(&tmp, &replaced).unwrap();
+		std::fs::remove_file(&removed).unwrap();
+
+		assert_eq!(restore_flags(&cleared).unwrap(), 1);
+		assert_eq!(flags(&kept) & nodump, nodump, "untouched file restored");
+		assert_eq!(flags(&replaced) & nodump, 0, "replacement left alone");
+		assert!(!removed.exists());
+
+		// Nothing more to do a second time
+		assert_eq!(restore_flags(&cleared).unwrap(), 0);
+	}
 }
