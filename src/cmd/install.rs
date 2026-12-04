@@ -360,7 +360,7 @@ fn fetch(args: &FrCmdInstall, rtdirs: &RtDirs, config: &Config,
 	// Do the kernel backup first.  A jail has no kernel of its own to
 	// back up.
 	if !dry && config.jail.is_none()
-	{ install::backup_kernel(config.basedir())?; }
+	{ install::backup_kernel(config)?; }
 
 	// Install the bits
 	install::split(smd, rtdirs, config.basedir(), dry)?;
@@ -467,7 +467,7 @@ fn upgrade(args: &FrCmdInstall, rtdirs: &RtDirs, config: &Config,
 
 		// Backup the kernel first.  A jail has no kernel of its own.
 		if !dry && config.jail.is_none()
-		{ install::backup_kernel(config.basedir())?; }
+		{ install::backup_kernel(config)?; }
 
 		// Now we can smd-ify
 		let smd = split_metadata(klines);

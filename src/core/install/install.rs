@@ -161,7 +161,7 @@ fn do_mdl_installs(hm: &HashMap<PathBuf, MetadataLine>, rtdirs: &RtDirs,
 {
 	use crate::metadata::MetadataLine as ML;
 
-	let pb = ProgressBar::new(hm.len().try_into().unwrap());
+	let pb = crate::util::progress_bar(hm.len().try_into().unwrap());
 
 
 	// If one entry is a dir, they're all dirs, so just shortcut and make

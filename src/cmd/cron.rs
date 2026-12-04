@@ -92,7 +92,9 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	// it turned up something to do.
 	// x-ref this output in fetch::run().
 	let noup = "\nNo updates needed to update system to";
-	if foutstr.contains(noup)
+	// With VerboseLevel debug, f-u.sh mails the output regardless.
+	let debug = carg.config.verbose_level == crate::config::VerboseLevel::Debug;
+	if foutstr.contains(noup) && !debug
 	{
 		// Was nothing to do, exit cleanly.
 		return Ok(())

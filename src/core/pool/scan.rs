@@ -30,7 +30,7 @@ impl Scan
 	pub(crate) fn new(pblen: usize) -> Self
 	{
 		Self {
-			pb: indicatif::ProgressBar::new(pblen.try_into().unwrap()),
+			pb: crate::util::progress_bar(pblen.try_into().unwrap()),
 			oks:  Vec::new(),
 			errs: Vec::new(),
 			missings: Vec::new(),

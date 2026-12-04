@@ -63,6 +63,10 @@ pub fn run(clargs: FrArgs) -> Result<ExitCode, anyhow::Error>
 	// Any early initalization
 	init(&clargs)?;
 
+	// VerboseLevel nostats: no progress output
+	crate::util::set_progress(
+			config.verbose_level != crate::config::VerboseLevel::NoStats);
+
 	// We'll want version info usually
 	// For a jail, ask inside the jail; never run the jail's own
 	// freebsd-version on the host.

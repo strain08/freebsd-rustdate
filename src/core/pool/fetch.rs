@@ -28,7 +28,7 @@ impl Fetch
 	pub(crate) fn new(pblen: usize) -> Self
 	{
 		Self {
-			pb: indicatif::ProgressBar::new(pblen.try_into().unwrap()),
+			pb: crate::util::progress_bar(pblen.try_into().unwrap()),
 			nfiles: pblen.try_into().unwrap(),
 			okfiles: Vec::with_capacity(pblen),  // Assume success
 			errs: Vec::new(),

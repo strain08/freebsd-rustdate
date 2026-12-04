@@ -68,8 +68,49 @@ pub struct Config
 	/// XXX This is just an idea, and isn't tested or supported.
 	pub(crate) boot_env_root: Option<String>,
 
+	/// May we create files that don't currently exist?  (AllowAdd)
+	#[derivative(Default(value="true"))]
+	pub(crate) allow_add: bool,
+
+	/// May we delete files?  (AllowDelete)
+	#[derivative(Default(value="true"))]
+	pub(crate) allow_delete: bool,
+
+	/// On upgrade, take Components exactly as given, rather than guessing
+	/// which are installed.  (StrictComponents)
+	pub(crate) strict_components: bool,
+
+	/// Output verbosity.  (VerboseLevel)
+	pub(crate) verbose_level: VerboseLevel,
+
+	/// Back up the kernel before installing a new one.  (BackupKernel)
+	#[derivative(Default(value="true"))]
+	pub(crate) backup_kernel: bool,
+
+	/// Where to back the kernel up to.  (BackupKernelDir)
+	#[derivative(Default(value="\"/boot/kernel.old\".into()"))]
+	pub(crate) backup_kernel_dir: PathBuf,
+
+	/// Include *.debug / *.symbols in the kernel backup.
+	/// (BackupKernelSymbolFiles)
+	pub(crate) backup_kernel_symbol_files: bool,
+
 	/// The jail we're operating on, if invoked with `--jail`.
 	pub(crate) jail: Option<crate::util::jail::JailInfo>,
+}
+
+
+/// VerboseLevel values, as freebsd-update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum VerboseLevel
+{
+	/// Extra output (for us: `cron` always mails its output)
+	Debug,
+	/// No progress output
+	NoStats,
+	/// Normal, with progress output
+	#[default]
+	Stats,
 }
 
 
@@ -358,27 +399,50 @@ fn load(conf: &[u8]) -> Result<Config, ConfigErr>
 				config.mailto = Some(stringify(val, "MailTo")?)
 			},
 
-			// Explicitly call out some things I'm intentionally skipping
-			// support of for now.
 			b"AllowAdd" => {
-				match boolify(val)
-				{
-					Some(v) if !v => {
-						let estr = format!("AllowAdd=no");
-						return Err(ConfigErr::Unsupported(estr));
-					}
-					_ => (),
-				}
+				config.allow_add = boolify(val).ok_or_else(|| {
+					ConfigErr::Syntax(format!("Bad AllowAdd value {}",
+						String::from_utf8_lossy(val)))
+				})?;
 			},
 			b"AllowDelete" => {
-				match boolify(val)
-				{
-					Some(v) if !v => {
-						let estr = format!("AllowDelete=no");
-						return Err(ConfigErr::Unsupported(estr));
-					}
-					_ => (),
-				}
+				config.allow_delete = boolify(val).ok_or_else(|| {
+					ConfigErr::Syntax(format!("Bad AllowDelete value {}",
+						String::from_utf8_lossy(val)))
+				})?;
+			},
+			b"StrictComponents" => {
+				config.strict_components = boolify(val).ok_or_else(|| {
+					ConfigErr::Syntax(format!("Bad StrictComponents value {}",
+						String::from_utf8_lossy(val)))
+				})?;
+			},
+			b"BackupKernel" => {
+				config.backup_kernel = boolify(val).ok_or_else(|| {
+					ConfigErr::Syntax(format!("Bad BackupKernel value {}",
+						String::from_utf8_lossy(val)))
+				})?;
+			},
+			b"BackupKernelSymbolFiles" => {
+				config.backup_kernel_symbol_files = boolify(val).ok_or_else(|| {
+					ConfigErr::Syntax(format!("Bad BackupKernelSymbolFiles value {}",
+						String::from_utf8_lossy(val)))
+				})?;
+			},
+			b"BackupKernelDir" => {
+				let d = stringify(val, "BackupKernelDir")?;
+				config.backup_kernel_dir = check_backup_kernel_dir(&d)
+						.map_err(ConfigErr::Syntax)?.into();
+			},
+			b"VerboseLevel" => {
+				config.verbose_level = match val {
+					b"debug"   => VerboseLevel::Debug,
+					b"nostats" => VerboseLevel::NoStats,
+					b"stats"   => VerboseLevel::Stats,
+					_ => return Err(ConfigErr::Syntax(format!(
+							"VerboseLevel must be debug, nostats, or stats, not {}",
+							String::from_utf8_lossy(val)))),
+				};
 			},
 
 			_ => continue,
@@ -387,6 +451,24 @@ fn load(conf: &[u8]) -> Result<Config, ConfigErr>
 
 
 	Ok(config)
+}
+
+
+
+
+/// freebsd-update's BackupKernelDir checks: non-empty, absolute, and not
+/// one of a few system dirs that would be disastrous to wipe.
+fn check_backup_kernel_dir(d: &str) -> Result<&str, String>
+{
+	match d {
+		"" => Err("BackupKernelDir set to empty dir".into()),
+		"/" | "/bin" | "/boot" | "/etc" | "/lib" | "/libexec" | "/sbin"
+			| "/usr" | "/var"
+			=> Err(format!("BackupKernelDir set to invalid path {d}")),
+		d if !d.starts_with('/')
+			=> Err(format!("BackupKernelDir ({d}) is not an absolute path")),
+		d => Ok(d),
+	}
 }
 
 
@@ -684,20 +766,46 @@ MergeChanges /etc/ /boot/device.hints
 	}
 
 	#[test]
-	fn allow_add()
+	fn allow_add_delete()
 	{
-		let conf = b"AllowAdd yes";
-		load(conf).expect("AllowAdd yes ok");
-		let conf = b"AllowAdd no";
-		load(conf).expect_err("AllowAdd no not ok");
+		let conf = load(b"").unwrap();
+		assert!(conf.allow_add && conf.allow_delete);
+
+		let conf = load(b"AllowAdd no
+AllowDelete no").unwrap();
+		assert!(!conf.allow_add);
+		assert!(!conf.allow_delete);
 	}
 
 	#[test]
-	fn allow_delete()
+	fn verbose_level()
 	{
-		let conf = b"AllowDelete yes";
-		load(conf).expect("AllowDelete yes ok");
-		let conf = b"AllowDelete no";
-		load(conf).expect_err("AllowDelete no not ok");
+		use super::VerboseLevel as V;
+		assert_eq!(load(b"").unwrap().verbose_level, V::Stats);
+		assert_eq!(load(b"VerboseLevel nostats").unwrap().verbose_level, V::NoStats);
+		assert_eq!(load(b"VerboseLevel debug").unwrap().verbose_level, V::Debug);
+		assert!(load(b"VerboseLevel loud").is_err());
+	}
+
+	#[test]
+	fn backup_kernel()
+	{
+		let conf = load(b"").unwrap();
+		assert!(conf.backup_kernel);
+		assert_eq!(conf.backup_kernel_dir, std::path::PathBuf::from("/boot/kernel.old"));
+		assert!(!conf.backup_kernel_symbol_files);
+
+		let conf = load(b"BackupKernel no\nBackupKernelDir /boot/kbak\n\
+				BackupKernelSymbolFiles yes").unwrap();
+		assert!(!conf.backup_kernel);
+		assert_eq!(conf.backup_kernel_dir, std::path::PathBuf::from("/boot/kbak"));
+		assert!(conf.backup_kernel_symbol_files);
+
+		// freebsd-update's guard rails
+		for bad in ["/", "/boot", "/usr", "relative/dir"]
+		{
+			let c = format!("BackupKernelDir {bad}");
+			assert!(load(c.as_bytes()).is_err(), "{bad}");
+		}
 	}
 }

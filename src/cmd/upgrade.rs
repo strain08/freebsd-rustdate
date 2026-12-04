@@ -56,6 +56,13 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	// Show our starting point
 	println!("Currently running {version}.");
 
+	// As f-u.sh's upgrade_check_params(): these are allowed, but bad
+	// ideas across releases.
+	if !config.allow_add
+	{ println!("WARNING: \"AllowAdd no\" is a bad idea when upgrading between releases.\n"); }
+	if !config.allow_delete
+	{ println!("WARNING: \"AllowDelete no\" is a bad idea when upgrading between releases.\n"); }
+
 
 
 	/*
@@ -186,7 +193,10 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 			.and_then(|k| format!("kernel/{k}").parse().ok());
 
 	// XXX Maybe we should be doing this on the fetch side as well?
-	if true
+	//
+	// With StrictComponents, f-u.sh skips all this guessing (including
+	// the kernel bits) and takes Components exactly as given.
+	if !config.strict_components
 	{
 		println!("Filtering components...");
 		let curpaths = cur.allpaths_hashset_nodash();
@@ -318,8 +328,10 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	// keeping) a distributed kernel config that the new release no
 	// longer ships, switch to kernel/generic.  This has to be decided
 	// against the _unfiltered_ new index, and before we filter it below,
-	// or kernel/generic would already have been pruned away.
-	if let Some(kc) = kcomp.as_ref().filter(|kc| config.components.contains(kc))
+	// or kernel/generic would already have been pruned away.  Not with
+	// StrictComponents (f-u.sh only does this when guessing).
+	if let Some(kc) = kcomp.as_ref()
+			.filter(|kc| !config.strict_components && config.components.contains(kc))
 	{
 		let newcomps = mdidx.parse_one(rtdirs.tmp(), "all")
 				.map_err(|e| anyhow::anyhow!("Parsing {} INDEX-ALL: {} \
@@ -516,7 +528,17 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 		_ => (),
 	}
 
-	// AllowAdd and AllowDelete handling would go here
+	// AllowAdd / AllowDelete.  f-u.sh's fetch_filter_allowadd() and
+	// fetch_filter_allowdelete().
+	{
+		use crate::core::filter;
+		let (nadd, ndel) = filter::allow_add_delete(&mut cur, &mut new,
+				config.allow_add, config.allow_delete);
+		if nadd > 0
+		{ println!("{nadd} missing files won't be added (AllowAdd no)."); }
+		if ndel > 0
+		{ println!("{ndel} files won't be removed (AllowDelete no)."); }
+	}
 
 	// Handle KeepModifiedMetadata.  Anything where the current metadata
 	// differs from old, replace new's metadata with our stuff.

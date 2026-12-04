@@ -128,3 +128,24 @@ pub(crate) fn is_kernel_dir(p: &impl AsRef<Path>) -> bool
 {
 	p.as_ref().starts_with("/boot")
 }
+
+
+/// Whether to show progress bars.  VerboseLevel `nostats` turns them off;
+/// set once at startup from the config.
+static PROGRESS: std::sync::atomic::AtomicBool =
+		std::sync::atomic::AtomicBool::new(true);
+
+pub(crate) fn set_progress(on: bool)
+{
+	PROGRESS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A progress bar of the given length, or a hidden one if progress output
+/// is turned off.
+pub(crate) fn progress_bar(len: u64) -> indicatif::ProgressBar
+{
+	match PROGRESS.load(std::sync::atomic::Ordering::Relaxed) {
+		true  => indicatif::ProgressBar::new(len),
+		false => indicatif::ProgressBar::hidden(),
+	}
+}

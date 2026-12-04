@@ -251,10 +251,87 @@ pub(crate) fn apply_modified_present(mpret: ModifiedPresentRet,
 }
 
 
+/// AllowAdd / AllowDelete handling; f-u.sh's fetch_filter_allowadd() and
+/// fetch_filter_allowdelete().
+///
+/// - AllowAdd no: anything we found missing on the system (a "-" in cur)
+///   isn't created, so drop it from new.
+/// - AllowDelete no: anything on the system with no entry of the same
+///   path _and type_ in new isn't removed, so drop it from cur.
+///
+/// Returns how many entries each dropped.
+pub(crate) fn allow_add_delete(cur: &mut Metadata, new: &mut Metadata,
+		allow_add: bool, allow_delete: bool) -> (usize, usize)
+{
+	let mut nadd = 0;
+	if !allow_add
+	{
+		let before = new.len();
+		let missing: HashSet<PathBuf> = cur.dashes.iter().cloned().collect();
+		new.remove_paths(&missing);
+		nadd = before - new.len();
+	}
+
+	let mut ndel = 0;
+	if !allow_delete
+	{
+		let before = cur.len();
+		cur.files.retain(|p, _| new.files.contains_key(p));
+		cur.dirs.retain(|p, _| new.dirs.contains_key(p));
+		cur.symlinks.retain(|p, _| new.symlinks.contains_key(p));
+		cur.hardlinks.retain(|p, _| new.hardlinks.contains_key(p));
+		ndel = before - cur.len();
+	}
+
+	(nadd, ndel)
+}
+
+
 #[cfg(test)]
 mod tests
 {
 	use super::*;
+
+	#[test]
+	fn allow_add_delete_filters()
+	{
+		use crate::metadata::{MetaFile, MetaDir};
+		let file = |p: &str| MetaFile { path: p.into(), ..Default::default() };
+		let dir = |p: &str| MetaDir { path: p.into(), ..Default::default() };
+
+		// System: /a (file), /d (file that becomes a dir), /gone (file
+		// dropped upstream), /new missing.  New: /a, /d as dir, /new.
+		let mk_cur = || {
+			let mut c = Metadata::default();
+			for p in ["/a", "/d", "/gone"] { c.files.insert(p.into(), file(p)); }
+			c.dashes.insert("/new".into());
+			c
+		};
+		let mk_new = || {
+			let mut n = Metadata::default();
+			n.files.insert("/a".into(), file("/a"));
+			n.dirs.insert("/d".into(), dir("/d"));
+			n.files.insert("/new".into(), file("/new"));
+			n
+		};
+
+		// Both allowed: untouched
+		let (mut c, mut n) = (mk_cur(), mk_new());
+		assert_eq!(allow_add_delete(&mut c, &mut n, true, true), (0, 0));
+		assert_eq!((c.len(), n.len()), (4, 3));
+
+		// AllowAdd no: /new isn't created
+		let (mut c, mut n) = (mk_cur(), mk_new());
+		assert_eq!(allow_add_delete(&mut c, &mut n, false, true), (1, 0));
+		assert!(!n.files.contains_key(std::path::Path::new("/new")));
+
+		// AllowDelete no: /gone stays, and so does file /d (same path,
+		// different type: f-u.sh matches on path|type)
+		let (mut c, mut n) = (mk_cur(), mk_new());
+		assert_eq!(allow_add_delete(&mut c, &mut n, true, false), (0, 2));
+		assert_eq!(c.files.keys().map(|p| p.to_str().unwrap()).collect::<Vec<_>>(),
+				["/a"]);
+	}
 	use crate::metadata::MetaSymLink;
 
 	fn slink(path: &str, target: &str) -> MetaSymLink

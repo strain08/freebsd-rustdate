@@ -213,7 +213,17 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 		_ => (),
 	}
 
-	// AllowAdd and AllowDelete handling would go here
+	// AllowAdd / AllowDelete.  f-u.sh's fetch_filter_allowadd() and
+	// fetch_filter_allowdelete().
+	{
+		use crate::core::filter;
+		let (nadd, ndel) = filter::allow_add_delete(&mut cur, &mut new,
+				config.allow_add, config.allow_delete);
+		if nadd > 0
+		{ println!("{nadd} missing files won't be added (AllowAdd no)."); }
+		if ndel > 0
+		{ println!("{ndel} files won't be removed (AllowDelete no)."); }
+	}
 
 	// Handle KeepModifiedMetadata.  Anything where the current metadata
 	// differs from old, replace new's metadata with our stuff.
