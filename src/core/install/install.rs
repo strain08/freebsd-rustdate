@@ -125,14 +125,23 @@ pub(crate) fn split(smd: SplitTypes, rtdirs: &RtDirs, basedir: &Path,
 		// non-single-digit.
 		print!("Setting {flen} flag{}...  ", plural(flen));
 		stdout().flush()?;
-		for (p, mdl) in &smd.flags
-		{
-			let flags = mdl.flags().expect("Must exist if we get here");
-			install::flags(p, flags)?;
-		}
+		set_flags(&smd.flags, basedir)?;
 		println!("Done.");
 	}
 
+	Ok(())
+}
+
+
+/// Set the flags from each line on its path under basedir.
+fn set_flags(flags: &HashMap<PathBuf, MetadataLine>, basedir: &Path)
+		-> Result<(), anyhow::Error>
+{
+	for (p, mdl) in flags
+	{
+		let flags = mdl.flags().expect("Must exist if we get here");
+		install::flags(&path_join(basedir, p), flags)?;
+	}
 	Ok(())
 }
 
@@ -259,6 +268,37 @@ fn do_mdl_installs_inner(paths: &[impl AsRef<Path>], pb: &ProgressBar,
 mod tests
 {
 	use super::shlib_rank;
+
+	#[test]
+	fn flags_go_under_basedir()
+	{
+		// The flags must land on the file in the tree we're installing
+		// to, not on the same-named path of the running system.  Use a
+		// user flag (nodump), which any owner can set and clear.
+		use crate::metadata::{MetaFile, MetadataLine};
+		use std::collections::HashMap;
+		use std::path::PathBuf;
+
+		let td = tempfile::tempdir().unwrap();
+		let name = "rustdate-flagtest-file";
+		let tf = td.path().join(name);
+		std::fs::write(&tf, b"x").unwrap();
+
+		let mut mf = MetaFile::default();
+		mf.path = PathBuf::from(format!("/{name}"));
+		mf.flags = libc::UF_NODUMP as _;
+		let mut flags: HashMap<PathBuf, MetadataLine> = HashMap::new();
+		flags.insert(mf.path.clone(), mf.into());
+
+		let r = super::set_flags(&flags, td.path());
+
+		// Nothing appeared at the host-side path
+		assert!(!PathBuf::from(format!("/{name}")).exists());
+		r.unwrap();
+		let (st, _) = crate::util::lstat(&tf).unwrap();
+		assert_eq!(st.flags as u64 & libc::UF_NODUMP as u64,
+				libc::UF_NODUMP as u64, "nodump set on {}", tf.display());
+	}
 
 	#[test]
 	fn shlib_ranks()
