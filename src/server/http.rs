@@ -186,5 +186,11 @@ pub(in crate::server) fn mk_agent() -> ureq::Agent
 	ureq::AgentBuilder::new()
 		.timeout_connect(Duration::from_secs(10))
 		.timeout_read(Duration::from_secs(10))
+		// ureq keeps only 1 idle connection per host by default.  The
+		// fetch pool runs jobs_net() threads against one server, so
+		// with the default all but one of them would drop their
+		// connection after each file and pay a new TCP handshake (a
+		// full round trip) on the next.  Keep one per thread.
+		.max_idle_connections_per_host(crate::core::pool::jobs_net() as usize)
 		.build()
 }

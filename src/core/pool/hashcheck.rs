@@ -224,7 +224,13 @@ fn hashcheck_worker(ctrl: &Control, req: Req)
 	// OK, it was good, move it into the final location.  Though if the
 	// compressed version wasn't already there, we need to make it.
 	match srcpath.is_file() {
-		true => fs::rename(&srcpath, &dstpath)?,
+		true => {
+			// The fetcher doesn't sync what it downloads (that'd
+			// stall the network threads), so do it here, before the
+			// file lands in filesdir where we trust it from then on.
+			fs::File::open(&srcpath)?.sync_all()?;
+			fs::rename(&srcpath, &dstpath)?;
+		},
 		false => {
 			compress::compress_gz(&decpath, &srcpath)?;
 			fs::rename(&srcpath, &dstpath)?;

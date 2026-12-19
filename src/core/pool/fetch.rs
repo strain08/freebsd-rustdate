@@ -224,9 +224,10 @@ fn scan_worker(ctrl: &Control, get: Req) -> Result<Res, GetErr>
 	let mut rdr = resp.into_reader().take(LIMIT);
 	let _bytes = io::copy(&mut rdr, &mut outwrite)?;
 
-	// Goodie
-	let outfile = outwrite.into_inner().map_err(|e| e.into_error())?;
-	outfile.sync_all()?;
+	// Goodie.  No fsync here: that would stall a network thread on the
+	// disk.  The hash check syncs the file before it moves it into
+	// filesdir, and until then it's just a temp file we can refetch.
+	outwrite.into_inner().map_err(|e| e.into_error())?;
 
 	// let res = Res { file, bytes };
 	let res = Res { file };

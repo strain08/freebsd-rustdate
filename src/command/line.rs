@@ -62,7 +62,7 @@ pub struct FrArgs
 	#[arg(short='t', long="threads-cpu")]
 	pub(crate) jobs_cpu: Option<u32>,
 
-	/// How many network request to do in parallel (default 4).
+	/// How many network request to do in parallel (default 8).
 	///
 	/// This affects fetching files from the freebsd-update server.
 	/// Raising this _may_ speed things up, but also may not, and will

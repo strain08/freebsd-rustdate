@@ -28,8 +28,13 @@ pub(crate) mod patch;
 // works, and we only need little numbers anyway, so...
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// Default network parallelism.  Each fetch waits a round trip or two on
+/// the server, so with a far-away server the threads are mostly idle;
+/// 8 hides more of that latency than 4 did, and is still a light load.
+const DEFAULT_JOBS_NET: u32 = 8;
+
 /// How many threads to use on network worloads; e.g., HTTP fetching.
-static JOBS_NET: AtomicU32 = AtomicU32::new(4);
+static JOBS_NET: AtomicU32 = AtomicU32::new(DEFAULT_JOBS_NET);
 
 /// How many threads to use on more CPU-bound tasks, like hash checking.
 /// We also use this for filesystem scanning sort of things, which are
@@ -37,7 +42,7 @@ static JOBS_NET: AtomicU32 = AtomicU32::new(4);
 static JOBS_CPU: AtomicU32 = AtomicU32::new(4);
 
 /// Read the network job limit
-fn jobs_net() -> u32 { JOBS_NET.load(Ordering::Relaxed) }
+pub(crate) fn jobs_net() -> u32 { JOBS_NET.load(Ordering::Relaxed) }
 /// Read the CPU job limit
 fn jobs_cpu() -> u32 { JOBS_CPU.load(Ordering::Relaxed) }
 
@@ -46,9 +51,9 @@ fn jobs_cpu() -> u32 { JOBS_CPU.load(Ordering::Relaxed) }
 /// once up-front.  If None is passed for either, they'll be initialized
 /// with a default value.
 ///
-/// The default for network parallelism is 4; cranking it may be useful
-/// with high bandwidth and latency, or reducing it if you're limited on
-/// bandwidth or server load.
+/// The default for network parallelism is DEFAULT_JOBS_NET (8); cranking
+/// it may be useful with high bandwidth and latency, or reducing it if
+/// you're limited on bandwidth or server load.
 ///
 /// The default for CPU parallelism is the number of CPU's, up to a
 /// default max of 6.  Because this is both CPU and IO in some ways, if
@@ -59,7 +64,7 @@ fn jobs_cpu() -> u32 { JOBS_CPU.load(Ordering::Relaxed) }
 /// your system to not be swamped out by this, but hey, you do you.
 pub(crate) fn init_jobs(net: &Option<u32>, cpu: &Option<u32>)
 {
-	let newnet = net.unwrap_or(4);
+	let newnet = net.unwrap_or(DEFAULT_JOBS_NET);
 	let newcpu = match cpu {
 		Some(c) => *c,
 		None => {
