@@ -94,12 +94,17 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 	// Find and download any missing metadata files
 	print!("Getting all metadata files...  ");
 	stdout().flush()?;
-	let metamiss = {
-		let fd = rtdirs.files();
-		let mut missing = mdidx.not_in_dir(fd, metadatas);
-		if let Some(md) = state.meta_idx
-		{ missing.extend(md.not_in_dir(fd, metadatas)); }
-		missing
+	let fd = rtdirs.files();
+	let metamiss = mdidx.not_in_dir(fd, metadatas);
+	// Also try for the ones from our saved state (an earlier run's
+	// index), like f-u.sh does with tINDEX.present.  Only try: the
+	// server drops metadata of old patch levels, so a saved index from
+	// a while ago can name files that are gone (404), and we don't
+	// need them to go on.
+	let oldmiss: Vec<String> = match &state.meta_idx {
+		Some(md) => md.not_in_dir(fd, metadatas).into_iter()
+				.filter(|f| !metamiss.contains(f)).collect(),
+		None => Vec::new(),
 	};
 	match metamiss.len()
 	{
@@ -114,6 +119,16 @@ pub(crate) fn run(carg: CmdArg) -> Result<(), anyhow::Error>
 			println!("Done.");
 		},
 	};
+	if oldmiss.len() > 0
+	{
+		let olen = oldmiss.len();
+		let got = server.fetch_metafiles_opt(oldmiss)?;
+		if got < olen
+		{
+			println!("{} of {olen} metadata files from an earlier run \
+					are no longer on the server; continuing.", olen - got);
+		}
+	}
 
 	// Check all the metafiles hashes
 	print!("Checking metadata file hashes...  ");

@@ -22,30 +22,9 @@ impl Server
 	pub(crate) fn fetch_patch_files(&self, patches: Vec<String>,
 			tmpdir: PathBuf) -> Result<Vec<String>, anyhow::Error>
 	{
-		// Setup the fetch pool
-		use crate::core::pool::fetch;
-		let fp = fetch::Fetch::new(patches.len());
-
-		let agent = self.cache.agent()?.clone();
 		// XXX patchdir differs for upgrade?  Tackle this then...
 		let baseurl = self.cache.burl()?.join("bp/")?;
-		let path = tmpdir;
-		let ctrl = fetch::Control { agent, baseurl, path };
-
-		// Prep up requests
-		let reqs = patches.into_iter()
-				.map(|file| fetch::Req { file })
-				.collect();
-
-		// Run it
-		let fres = {
-			use crate::core::pool::Pool as _;
-			fp.run(&ctrl, reqs)?
-		};
-
-		// We only care about what succeeded; any errors in the process
-		// don't matter to us.
-		Ok(fres.okfiles)
+		self.fetch_files_from_to_opt(baseurl, patches, tmpdir)
 	}
 
 
@@ -113,6 +92,32 @@ impl Server
 		}
 
 		Ok(fres.nfiles)
+	}
+
+
+	/// Like fetch_files_from_to(), but for files we'd like to have and can
+	/// do without: a file we can't get isn't an error.  Returns the list
+	/// of files we got.
+	pub(super) fn fetch_files_from_to_opt(&self, baseurl: Url,
+			files: Vec<String>, path: PathBuf)
+			-> Result<Vec<String>, anyhow::Error>
+	{
+		let agent = self.cache.agent()?.clone();
+
+		use crate::core::pool::fetch;
+		let fp = fetch::Fetch::new(files.len());
+		let ctrl = fetch::Control { agent, baseurl, path };
+		let reqs = files.into_iter()
+				.map(|file| fetch::Req { file })
+				.collect();
+		let fres = {
+			use crate::core::pool::Pool as _;
+			fp.run(&ctrl, reqs)?
+		};
+
+		// We only care about what succeeded; a missing file or failed
+		// request just means we don't have it.
+		Ok(fres.okfiles)
 	}
 
 

@@ -53,4 +53,19 @@ impl super::Server
 		// And let the lower level do the work
 		self.fetch_files_from_to(mburl, files, fdir)
 	}
+
+
+
+	/// Fetch down metadata files that we'd like to have, but can do
+	/// without (e.g., the ones an earlier run's index named).  A file
+	/// the server doesn't have isn't an error here.  Returns how many we
+	/// got.
+	pub(crate) fn fetch_metafiles_opt(&self, files: Vec<String>)
+			-> Result<usize, anyhow::Error>
+	{
+		let mburl = self.cache.burl()?.join("m/")?;
+		let fdir  = self.cache.filesdir()?.to_path_buf();
+		let got = self.fetch_files_from_to_opt(mburl, files, fdir)?;
+		Ok(got.len())
+	}
 }
